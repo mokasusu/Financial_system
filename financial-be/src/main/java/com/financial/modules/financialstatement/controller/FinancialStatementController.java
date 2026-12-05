@@ -61,12 +61,16 @@ public class FinancialStatementController {
             @RequestParam(value = "period", required = false, defaultValue = "current") String period,
             @Parameter(description = "Enable AI interpretation during OCR", example = "true")
             @RequestParam(value = "enableAi", required = false, defaultValue = "true") Boolean enableAi,
-            @Parameter(description = "Store evidence crop images in OCR", example = "true")
-            @RequestParam(value = "storeImages", required = false, defaultValue = "true") Boolean storeImages) {
+            @Parameter(description = "Store evidence crop images in OCR", example = "false")
+            @RequestParam(value = "storeImages", required = false, defaultValue = "false") Boolean storeImages,
+            @Parameter(description = "ID hồ sơ yêu cầu vay vốn gắn với BCTC này", example = "1")
+            @RequestParam(value = "loanApplicationId", required = false) Long loanApplicationId) {
 
-        FinancialStatementUploadResponse response = financialStatementService.uploadFinancialStatement(
-                userPrincipal.getId(), file, period, enableAi, storeImages
-        );
+        FinancialStatementUploadResponse response = loanApplicationId != null
+                ? financialStatementService.uploadFinancialStatement(
+                        userPrincipal.getId(), loanApplicationId, file, period, enableAi, storeImages)
+                : financialStatementService.uploadFinancialStatement(
+                        userPrincipal.getId(), file, period, enableAi, storeImages);
 
         return ResponseEntity
                 .status(HttpStatus.ACCEPTED)
@@ -271,11 +275,17 @@ public class FinancialStatementController {
             @RequestParam(required = false) String period,
             @Parameter(description = "Filter by processing status")
             @RequestParam(required = false) FinancialStatementStatus status,
+            @Parameter(description = "Filter by loan application ID")
+            @RequestParam(required = false) Long loanApplicationId,
+            @Parameter(description = "Include draft statements in OCR/review stage")
+            @RequestParam(required = false, defaultValue = "false") Boolean includeDrafts,
             @PageableDefault(size = 10, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
 
-        PageResponse<FinancialStatementResponse> response = financialStatementService.getFinancialStatements(
-                userPrincipal.getId(), fiscalYear, period, status, pageable
-        );
+        PageResponse<FinancialStatementResponse> response = (loanApplicationId != null || Boolean.TRUE.equals(includeDrafts))
+                ? financialStatementService.getFinancialStatements(
+                        userPrincipal.getId(), loanApplicationId, includeDrafts, fiscalYear, period, status, pageable)
+                : financialStatementService.getFinancialStatements(
+                        userPrincipal.getId(), fiscalYear, period, status, pageable);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 

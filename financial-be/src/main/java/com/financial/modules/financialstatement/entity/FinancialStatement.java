@@ -2,6 +2,7 @@ package com.financial.modules.financialstatement.entity;
 
 import com.financial.modules.company.entity.Company;
 import com.financial.modules.financialstatement.enums.FinancialStatementStatus;
+import com.financial.modules.loanapplication.entity.LoanApplication;
 import com.financial.modules.user.entity.User;
 import jakarta.persistence.*;
 import lombok.*;
@@ -27,7 +28,11 @@ public class FinancialStatement {
     private Long id;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "company_id", nullable = false)
+    @JoinColumn(name = "loan_application_id")
+    private LoanApplication loanApplication;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "company_id")
     private Company company;
 
     @ManyToOne(fetch = FetchType.LAZY)
@@ -37,8 +42,14 @@ public class FinancialStatement {
     @Column(name = "file_name", nullable = false)
     private String fileName;
 
-    @Column(name = "file_path", nullable = false)
+    @Column(name = "file_path")
     private String filePath;
+
+    @Column(name = "supabase_storage_path", length = 500)
+    private String supabaseStoragePath;
+
+    @Column(name = "supabase_file_url", length = 1000)
+    private String supabaseFileUrl;
 
     @Column(name = "file_size", nullable = false)
     private Long fileSize;

@@ -110,11 +110,29 @@ coverage/
 .vercel
 
 # ------------------------------------------------------------------------------
-# 6. Environment Variables, Secrets & Credentials (NEVER COMMIT)
+# 6. Python (OCR project and Python tools)
+# ------------------------------------------------------------------------------
+**/__pycache__/
+*.py[cod]
+*$py.class
+.Python
+**/.venv/
+**/venv/
+**/ENV/
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.tox/
+**/.nox/
+**/htmlcov/
+**/*.egg-info/
+
+# ------------------------------------------------------------------------------
+# 7. Environment Variables, Secrets & Credentials (NEVER COMMIT)
 # ------------------------------------------------------------------------------
 .env
 .env.local
-.env.*.local
+.env.*
 .env.development.local
 .env.test.local
 .env.production.local
@@ -129,3 +147,7 @@ coverage/
 !.env.example
 !**/.env.example
 
+docs/
+OCR/docs/
+financial-be/docs/
+financial-fe/docs/

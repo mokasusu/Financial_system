@@ -8,6 +8,7 @@ import com.financial.modules.calculationengine.entity.FinancialCalculationResult
 import com.financial.modules.calculationengine.enums.CalculationStatus;
 import com.financial.modules.company.entity.Company;
 import com.financial.modules.financialstatement.entity.FinancialStatement;
+import com.financial.modules.loanapplication.entity.LoanApplication;
 import com.financial.modules.riskanalysis.entity.IdentifiedRisk;
 import com.financial.modules.riskanalysis.entity.RiskAnalysis;
 import com.financial.modules.validation.entity.ValidationExecution;
@@ -23,6 +24,8 @@ import java.util.stream.Collectors;
 @Slf4j
 @Component
 public class AIAnalysisPayloadBuilder {
+
+    private static final String MISSING_DATA_TEXT = "Chưa có dữ liệu";
 
     private static final List<String> CORE_14_RATIOS = List.of(
             "CURRENT_RATIO",
@@ -51,16 +54,46 @@ public class AIAnalysisPayloadBuilder {
     ) {
         log.info("Constructing structured AI input payload for assessment ID {}", assessment.getId());
 
-        // 1. Company Info
+        LoanApplication loanApp = statement != null ? statement.getLoanApplication() : null;
+
+        String companyName = loanApp != null ? loanApp.getCompanyName()
+                : (company != null ? company.getCompanyName() : MISSING_DATA_TEXT);
+        String taxCode = loanApp != null && loanApp.getTaxCode() != null ? loanApp.getTaxCode()
+                : (company != null && company.getTaxCode() != null ? company.getTaxCode() : MISSING_DATA_TEXT);
+        String industryGroupName = (loanApp != null && loanApp.getIndustryGroup() != null)
+                ? loanApp.getIndustryGroup().getGroupName()
+                : MISSING_DATA_TEXT;
+        String businessLine = (loanApp != null && loanApp.getBusinessDetail() != null)
+                ? loanApp.getBusinessDetail()
+                : (company != null && company.getMainBusinessLine() != null ? company.getMainBusinessLine() : industryGroupName);
+
         AIAnalysisInputPayload.CompanyInfo companyInfo = AIAnalysisInputPayload.CompanyInfo.builder()
-                .companyName(company.getCompanyName())
-                .industry(company.getMainBusinessLine())
-                .accountingStandard(statement.getAccountingStandard())
-                .period(statement.getPeriod())
-                .currencyUnit(statement.getUnit() != null ? statement.getUnit() : "VND")
+                .companyName(companyName)
+                .taxCode(taxCode)
+                .industryGroup(industryGroupName)
+                .industry(businessLine)
+                .accountingStandard(statement != null ? statement.getAccountingStandard() : null)
+                .period(statement != null ? statement.getPeriod() : null)
+                .currencyUnit(statement != null && statement.getUnit() != null ? statement.getUnit() : "VND")
                 .build();
 
-        // 2. Financial Ratios Map
+        AIAnalysisInputPayload.LoanRequestInfo loanRequestInfo = null;
+        if (loanApp != null) {
+            loanRequestInfo = AIAnalysisInputPayload.LoanRequestInfo.builder()
+                    .applicationCode(loanApp.getApplicationCode())
+                    .loanPurpose(orMissing(loanApp.getLoanPurpose()))
+                    .requestedAmountText(loanApp.getRequestedAmount() != null
+                            ? loanApp.getRequestedAmount().toPlainString() + " VNĐ"
+                            : MISSING_DATA_TEXT)
+                    .loanTermText(loanApp.getLoanTermMonths() != null
+                            ? loanApp.getLoanTermMonths() + " tháng"
+                            : MISSING_DATA_TEXT)
+                    .borrowingMethod(orMissing(loanApp.getBorrowingMethod()))
+                    .repaymentMethod(orMissing(loanApp.getRepaymentMethod()))
+                    .collateralInfo(orMissing(loanApp.getCollateralInfo()))
+                    .build();
+        }
+
         Map<String, FinancialCalculationResult> calcMap = Collections.emptyMap();
         if (calculation != null && calculation.getResults() != null) {
             calcMap = calculation.getResults().stream()
@@ -102,6 +135,10 @@ public class AIAnalysisPayloadBuilder {
                         .unit(calc.getUnit() != null ? calc.getUnit().name() : null)
                         .calculationStatus("SUCCESS")
                         .evaluationStatus(detail != null && detail.getEvaluationStatus() != null ? detail.getEvaluationStatus().name() : null)
+                        .industryBandStatus(detail != null ? detail.getBandStatusSnapshot() : null)
+                        .safeThreshold(detail != null ? detail.getSafeThresholdSnapshot() : null)
+                        .warningThreshold(detail != null ? detail.getWarningThresholdSnapshot() : null)
+                        .industryBenchmark(detail != null ? detail.getIndustryBenchmarkSnapshot() : null)
                         .missingDataExplanation(null)
                         .build();
             } else {
@@ -112,13 +149,13 @@ public class AIAnalysisPayloadBuilder {
                         .unit(null)
                         .calculationStatus(calc != null && calc.getStatus() != null ? calc.getStatus().name() : "INSUFFICIENT_DATA")
                         .evaluationStatus(detail != null && detail.getEvaluationStatus() != null ? detail.getEvaluationStatus().name() : null)
+                        .industryBandStatus("INSUFFICIENT_DATA")
                         .missingDataExplanation("Chưa có đủ số liệu BCTC đã xác nhận để tính toán chỉ số này.")
                         .build();
             }
             ratioInfos.add(ratioInfo);
         }
 
-        // 3. Assessment Info
         List<AIAnalysisInputPayload.CriterionInfo> criteriaInfos = new ArrayList<>();
         if (assessment.getDetails() != null) {
             for (AssessmentDetail d : assessment.getDetails()) {
@@ -144,7 +181,6 @@ public class AIAnalysisPayloadBuilder {
                 .criteriaEvaluations(criteriaInfos)
                 .build();
 
-        // 4. Validation Info
         AIAnalysisInputPayload.ValidationInfo validationInfo = null;
         if (validation != null) {
             List<String> errors = new ArrayList<>();
@@ -172,7 +208,6 @@ public class AIAnalysisPayloadBuilder {
                     .build();
         }
 
-        // 5. Risk Info
         List<AIAnalysisInputPayload.RiskInfo> riskInfos = new ArrayList<>();
         if (riskAnalysis != null && riskAnalysis.getIdentifiedRisks() != null) {
             for (IdentifiedRisk r : riskAnalysis.getIdentifiedRisks()) {
@@ -193,10 +228,15 @@ public class AIAnalysisPayloadBuilder {
 
         return AIAnalysisInputPayload.builder()
                 .company(companyInfo)
+                .loanRequest(loanRequestInfo)
                 .financialRatios(ratioInfos)
                 .assessment(assessmentInfo)
                 .validation(validationInfo)
                 .detectedRisks(riskInfos)
                 .build();
+    }
+
+    private String orMissing(String val) {
+        return (val != null && !val.isBlank()) ? val.trim() : MISSING_DATA_TEXT;
     }
 }

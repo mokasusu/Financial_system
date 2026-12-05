@@ -6,16 +6,19 @@ import type {
   DashboardCategory,
   DashboardVisualAnalytics,
   DashboardTrendResponse,
+  DashboardFinancialGrowthPoint,
 } from "./types";
 
 export const dashboardService = {
   getOverview: async (
     period?: string,
-    financialStatementId?: number
+    financialStatementId?: number,
+    loanApplicationId?: number
   ): Promise<DashboardOverview> => {
     const params: Record<string, string | number> = {};
     if (period) params.period = period;
     if (financialStatementId) params.financialStatementId = financialStatementId;
+    if (loanApplicationId) params.loanApplicationId = loanApplicationId;
 
     const response = await apiClient.get<ApiResponse<DashboardOverview>>(
       "/api/dashboard/overview",
@@ -59,13 +62,35 @@ export const dashboardService = {
     return response.data.data;
   },
 
-  getTrends: async (periodCount: number = 4): Promise<DashboardTrendResponse> => {
+  getTrends: async (
+    fromPeriod?: string,
+    toPeriod?: string,
+    ratioCodes?: string[]
+  ): Promise<DashboardTrendResponse> => {
+    const params: Record<string, string | string[]> = {};
+    if (fromPeriod) params.fromPeriod = fromPeriod;
+    if (toPeriod) params.toPeriod = toPeriod;
+    if (ratioCodes?.length) params.ratioCodes = ratioCodes;
     const response = await apiClient.get<ApiResponse<DashboardTrendResponse>>(
       "/api/dashboard/trends",
-      { params: { periodCount } }
+      { params }
     );
     if (!response.data.data) {
       throw new Error("Không có dữ liệu xu hướng");
+    }
+    return response.data.data;
+  },
+
+  getFinancialGrowth: async (
+    loanApplicationId: number
+  ): Promise<DashboardFinancialGrowthPoint[]> => {
+    const response = await apiClient.get<
+      ApiResponse<DashboardFinancialGrowthPoint[]>
+    >("/api/dashboard/financial-growth", {
+      params: { loanApplicationId },
+    });
+    if (!response.data.data) {
+      throw new Error("Không có dữ liệu tăng trưởng tài chính");
     }
     return response.data.data;
   },

@@ -76,6 +76,21 @@ public class AssessmentDetail {
     @Column(name = "maximum_value_snapshot", precision = 19, scale = 4)
     private BigDecimal maximumValueSnapshot;
 
+    @Column(name = "industry_group_name_snapshot", length = 255)
+    private String industryGroupNameSnapshot;
+
+    @Column(name = "safe_threshold_snapshot", precision = 19, scale = 4)
+    private BigDecimal safeThresholdSnapshot;
+
+    @Column(name = "warning_threshold_snapshot", precision = 19, scale = 4)
+    private BigDecimal warningThresholdSnapshot;
+
+    @Column(name = "industry_benchmark_snapshot", precision = 19, scale = 4)
+    private BigDecimal industryBenchmarkSnapshot;
+
+    @Column(name = "band_status_snapshot", length = 30)
+    private String bandStatusSnapshot;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "evaluation_status", nullable = false, length = 30)
     private RatioEvaluationStatus evaluationStatus;

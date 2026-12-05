@@ -53,8 +53,7 @@ export default function RegisterPage() {
       });
 
       setAuth(authResponse);
-      // New user won't have a company yet, route directly to Onboarding
-      router.push("/onboarding");
+      router.push("/loan-applications?new=1");
     } catch (err: unknown) {
       const message =
         (err as { message?: string })?.message ||

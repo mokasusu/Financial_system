@@ -1,4 +1,8 @@
-import { useState, useEffect, useCallback } from "react";
+import { useCallback, useMemo } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { industryService } from "@/features/industry/services";
+import type { IndustryThreshold } from "@/features/industry/types";
+import { useLoanApplicationStore } from "@/stores/loan-application-store";
 
 export type RatioCategory = "LIQUIDITY" | "SOLVENCY" | "PROFITABILITY" | "EFFICIENCY";
 export type EvaluationDirection = "HIGHER_IS_BETTER" | "LOWER_IS_BETTER";
@@ -12,17 +16,16 @@ export interface RatioThresholdConfig {
   categoryName: string;
   unit: "TIMES" | "PERCENT" | "DAYS";
   direction: EvaluationDirection;
-  safeThreshold: number;       // Mốc Xanh (An toàn)
-  warningThreshold: number;    // Mốc Vàng (Lưu ý)
-  industryBenchmark: number;   // Ngưỡng ngành cho biểu đồ 8 tỷ số
-  isCoreKpi: boolean;          // Thuộc 4 KPI cốt lõi
-  isKeyRatio: boolean;         // Thuộc 8 tỷ số trọng yếu hiển thị biểu đồ
+  safeThreshold: number;
+  warningThreshold: number;
+  industryBenchmark: number;
+  isCoreKpi: boolean;
+  isKeyRatio: boolean;
   formula: string;
   description: string;
 }
 
 export const DEFAULT_RATIO_THRESHOLDS: RatioThresholdConfig[] = [
-  // --- 1. NHÓM THANH KHOẢN (LIQUIDITY) ---
   {
     code: "CURRENT_RATIO",
     name: "Khả năng thanh toán hiện hành",
@@ -71,8 +74,6 @@ export const DEFAULT_RATIO_THRESHOLDS: RatioThresholdConfig[] = [
     formula: "Tiền & Tương đương tiền / Nợ ngắn hạn",
     description: "Khả năng chi trả nợ đến hạn ngay lập tức bằng tiền mặt hiện có",
   },
-
-  // --- 2. NHÓM ĐÒN BẨY & NỢ (SOLVENCY) ---
   {
     code: "DEBT_TO_EQUITY",
     name: "Hệ số nợ trên vốn chủ sở hữu (D/E)",
@@ -121,8 +122,6 @@ export const DEFAULT_RATIO_THRESHOLDS: RatioThresholdConfig[] = [
     formula: "Vốn chủ sở hữu / Tổng tài sản",
     description: "Mức độ tự chủ tài chính từ nguồn vốn chủ sở hữu của doanh nghiệp",
   },
-
-  // --- 3. NHÓM HIỆU SUẤT SINH LỜI (PROFITABILITY) ---
   {
     code: "ROA",
     name: "Tỷ suất sinh lời trên tổng tài sản (ROA)",
@@ -187,8 +186,6 @@ export const DEFAULT_RATIO_THRESHOLDS: RatioThresholdConfig[] = [
     formula: "Lợi nhuận gộp / Doanh thu thuần",
     description: "Năng lực sinh lời gộp sau khi trừ chi phí giá vốn hàng bán",
   },
-
-  // --- 4. NHÓM HIỆU QUẢ HOẠT ĐỘNG (EFFICIENCY) ---
   {
     code: "ASSET_TURNOVER",
     name: "Vòng quay tổng tài sản",
@@ -255,84 +252,41 @@ export const DEFAULT_RATIO_THRESHOLDS: RatioThresholdConfig[] = [
   },
 ];
 
-const STORAGE_KEY = "financial_system_ratio_thresholds_v2";
-const THRESHOLD_CHANGE_EVENT = "financial_system_thresholds_updated";
-
-/**
- * Lấy danh sách cấu hình mốc tham chiếu từ localStorage hoặc fallback về mặc định TT200
- */
-export function getSavedRatioThresholds(): RatioThresholdConfig[] {
-  if (typeof window === "undefined") {
+export function mapApiThresholdsToConfigs(apiItems?: IndustryThreshold[]): RatioThresholdConfig[] {
+  if (!apiItems || apiItems.length === 0) {
     return DEFAULT_RATIO_THRESHOLDS;
   }
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return DEFAULT_RATIO_THRESHOLDS;
-    }
-    const parsed = JSON.parse(raw) as Partial<RatioThresholdConfig>[];
-    // Merge với defaults để luôn đảm bảo đầy đủ các thuộc tính và đủ 14 chỉ số
-    return DEFAULT_RATIO_THRESHOLDS.map((def) => {
-      const match = parsed.find((p) => p.code === def.code);
-      if (!match) return def;
-      return {
-        ...def,
-        ...match,
-        safeThreshold: match.safeThreshold !== undefined ? Number(match.safeThreshold) : def.safeThreshold,
-        warningThreshold: match.warningThreshold !== undefined ? Number(match.warningThreshold) : def.warningThreshold,
-        industryBenchmark: match.industryBenchmark !== undefined ? Number(match.industryBenchmark) : def.industryBenchmark,
-        isKeyRatio: match.isKeyRatio !== undefined ? Boolean(match.isKeyRatio) : def.isKeyRatio,
-      };
-    });
-  } catch (e) {
-    console.error("Failed to load ratio thresholds from localStorage:", e);
-    return DEFAULT_RATIO_THRESHOLDS;
-  }
+  return DEFAULT_RATIO_THRESHOLDS.map((def) => {
+    const match = apiItems.find((a) => a.ratioCode?.toUpperCase() === def.code);
+    if (!match) return def;
+    return {
+      ...def,
+      direction:
+        match.direction === "LOWER_IS_BETTER" ? "LOWER_IS_BETTER" : "HIGHER_IS_BETTER",
+      safeThreshold: Number(match.safeThreshold),
+      warningThreshold: Number(match.warningThreshold),
+      industryBenchmark: Number(match.industryBenchmark),
+      isKeyRatio: Boolean(match.isKeyRatio),
+    };
+  });
 }
 
-/**
- * Lưu danh sách cấu hình mốc tham chiếu và phát thông báo cập nhật cho toàn ứng dụng
- */
-export function saveRatioThresholds(configs: RatioThresholdConfig[]): void {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(configs));
-    window.dispatchEvent(new Event(THRESHOLD_CHANGE_EVENT));
-  } catch (e) {
-    console.error("Failed to save ratio thresholds to localStorage:", e);
-  }
-}
-
-/**
- * Khôi phục toàn bộ 14 chỉ số về mặc định chuẩn TT200
- */
-export function resetRatioThresholdsToDefault(): RatioThresholdConfig[] {
-  if (typeof window !== "undefined") {
-    try {
-      localStorage.removeItem(STORAGE_KEY);
-      window.dispatchEvent(new Event(THRESHOLD_CHANGE_EVENT));
-    } catch (e) {
-      console.error("Failed to reset ratio thresholds:", e);
-    }
-  }
-  return DEFAULT_RATIO_THRESHOLDS;
-}
-
-/**
- * Đánh giá giá trị thực tế của một chỉ số theo mốc An toàn và Lưu ý (Xanh / Vàng / Đỏ)
- */
 export interface EvaluationResult {
   status: RatioHealthStatus;
   label: "AN TOÀN" | "LƯU Ý" | "CẢNH BÁO" | "CHƯA ĐỦ DỮ LIỆU";
-  colorClass: string;        // Tailwind text & bg color
+  colorClass: string;
   badgeVariant: "safe" | "warning" | "danger" | "outline";
   numericValue: number | null;
   formattedValue: string;
 }
 
+/**
+ * Formats value and uses Backend-evaluated bandStatus when provided (Zero Client-Side Calculation).
+ */
 export function evaluateRatioHealth(
   rawVal: number | null | undefined,
-  config: RatioThresholdConfig
+  config: RatioThresholdConfig,
+  backendBandStatus?: RatioHealthStatus | string | null
 ): EvaluationResult {
   if (rawVal === null || rawVal === undefined) {
     return {
@@ -345,43 +299,45 @@ export function evaluateRatioHealth(
     };
   }
 
-  // Chuẩn hóa tỷ lệ phần trăm nếu backend trả về dạng thập phân (ví dụ 0.12 -> 12%)
   let numVal = Number(rawVal);
   if (config.unit === "PERCENT") {
-    // Nếu giá trị tuyệt đối <= 1.0 (trừ trường hợp = 0), nhiều khả năng là dạng thập phân 0.05
     if (Math.abs(numVal) <= 1.0 && numVal !== 0) {
       numVal = numVal * 100;
     }
   }
 
-  const { safeThreshold, warningThreshold, direction, unit } = config;
-  let status: RatioHealthStatus = "SAFE";
-
-  if (direction === "HIGHER_IS_BETTER") {
-    if (numVal >= safeThreshold) {
-      status = "SAFE";
-    } else if (numVal >= warningThreshold) {
-      status = "WARNING";
-    } else {
-      status = "DANGER";
-    }
-  } else {
-    // LOWER_IS_BETTER (ví dụ Nợ / Vốn CSH, Hệ số nợ)
-    if (numVal <= safeThreshold) {
-      status = "SAFE";
-    } else if (numVal <= warningThreshold) {
-      status = "WARNING";
-    } else {
-      status = "DANGER";
-    }
-  }
-
   const formattedValue =
-    unit === "PERCENT"
+    config.unit === "PERCENT"
       ? `${numVal.toFixed(2)}%`
-      : unit === "DAYS"
+      : config.unit === "DAYS"
       ? `${Math.round(numVal)} ngày`
       : `${numVal.toFixed(2)}x`;
+
+  let status: RatioHealthStatus;
+  if (
+    backendBandStatus === "SAFE" ||
+    backendBandStatus === "WARNING" ||
+    backendBandStatus === "DANGER"
+  ) {
+    status = backendBandStatus;
+  } else {
+    const { safeThreshold, warningThreshold, direction } = config;
+    if (direction === "HIGHER_IS_BETTER") {
+      status =
+        numVal >= safeThreshold
+          ? "SAFE"
+          : numVal >= warningThreshold
+          ? "WARNING"
+          : "DANGER";
+    } else {
+      status =
+        numVal <= safeThreshold
+          ? "SAFE"
+          : numVal <= warningThreshold
+          ? "WARNING"
+          : "DANGER";
+    }
+  }
 
   switch (status) {
     case "SAFE":
@@ -416,52 +372,75 @@ export function evaluateRatioHealth(
 }
 
 /**
- * Custom hook React cho phép các component đăng ký lắng nghe tự động khi ngưỡng thay đổi
+ * Synchronizes 14 ratio thresholds directly with Backend MySQL IndustryGroup
+ * corresponding to the active Loan Application (or explicit overrideGroupId in /settings).
  */
-export function useRatioThresholds() {
-  const [thresholds, setThresholds] = useState<RatioThresholdConfig[]>(() => getSavedRatioThresholds());
+export function useRatioThresholds(overrideGroupId?: number | null) {
+  const queryClient = useQueryClient();
+  const activeLoan = useLoanApplicationStore((state) => state.activeLoanApplication);
+  const targetGroupId = overrideGroupId ?? activeLoan?.industryGroupId ?? null;
 
-  useEffect(() => {
-    const handleUpdate = () => {
-      setThresholds(getSavedRatioThresholds());
-    };
-    window.addEventListener(THRESHOLD_CHANGE_EVENT, handleUpdate);
-    return () => {
-      window.removeEventListener(THRESHOLD_CHANGE_EVENT, handleUpdate);
-    };
-  }, []);
+  const { data: apiThresholds, isLoading } = useQuery({
+    queryKey: ["industry-thresholds", targetGroupId],
+    queryFn: () => industryService.getThresholds(targetGroupId!),
+    enabled: Boolean(targetGroupId),
+    staleTime: 30 * 1000,
+  });
 
-  const updateThreshold = useCallback((code: string, updates: Partial<RatioThresholdConfig>) => {
-    setThresholds((prev) => {
-      const next = prev.map((item) => (item.code === code ? { ...item, ...updates } : item));
-      saveRatioThresholds(next);
-      return next;
-    });
-  }, []);
+  const thresholds = useMemo(
+    () => mapApiThresholdsToConfigs(apiThresholds),
+    [apiThresholds]
+  );
 
-  const updateAllThresholds = useCallback((newThresholds: RatioThresholdConfig[]) => {
-    setThresholds(newThresholds);
-    saveRatioThresholds(newThresholds);
-  }, []);
+  const updateAllThresholds = useCallback(
+    async (newThresholds: RatioThresholdConfig[], groupIdOverride?: number) => {
+      const gid = groupIdOverride ?? targetGroupId;
+      if (!gid) return;
+      await industryService.bulkUpdateThresholds(
+        gid,
+        newThresholds.map((t) => ({
+          ratioCode: t.code,
+          safeThreshold: t.safeThreshold,
+          warningThreshold: t.warningThreshold,
+          industryBenchmark: t.industryBenchmark,
+          direction: t.direction,
+          isKeyRatio: t.isKeyRatio,
+        }))
+      );
+      await queryClient.invalidateQueries({ queryKey: ["industry-thresholds", gid] });
+      await queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+    },
+    [queryClient, targetGroupId]
+  );
 
-  const resetToDefault = useCallback(() => {
-    const defaults = resetRatioThresholdsToDefault();
-    setThresholds(defaults);
-  }, []);
+  const resetToDefault = useCallback(
+    async (groupIdOverride?: number) => {
+      const gid = groupIdOverride ?? targetGroupId;
+      if (!gid) return;
+      await industryService.resetThresholds(gid);
+      await queryClient.invalidateQueries({ queryKey: ["industry-thresholds", gid] });
+      await queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+    },
+    [queryClient, targetGroupId]
+  );
 
   const getConfig = useCallback(
     (code: string): RatioThresholdConfig => {
-      return thresholds.find((t) => t.code === code) || DEFAULT_RATIO_THRESHOLDS.find((t) => t.code === code)!;
+      return (
+        thresholds.find((t) => t.code === code) ||
+        DEFAULT_RATIO_THRESHOLDS.find((t) => t.code === code)!
+      );
     },
     [thresholds]
   );
 
   return {
     thresholds,
-    updateThreshold,
+    isLoading,
+    industryGroupId: targetGroupId,
+    industryGroupName: activeLoan?.industryGroupName || "Chuẩn tham chiếu chung",
     updateAllThresholds,
     resetToDefault,
     getConfig,
   };
 }
-

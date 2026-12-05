@@ -60,6 +60,8 @@ public class SecurityConfig {
                 "http://localhost:3000",
                 "http://localhost:*",
                 "http://127.0.0.1:*",
+                "http://192.168.*:*",
+                "http://10.*:*",
                 "https://*.vercel.app",
                 "https://*.onrender.com"
         ));
@@ -73,8 +75,8 @@ public class SecurityConfig {
         }
         configuration.setAllowedOriginPatterns(origins);
         configuration.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(Arrays.asList("Authorization", "Content-Type", "X-Requested-With", "Accept", "Origin"));
-        configuration.setExposedHeaders(List.of("Authorization"));
+        configuration.setAllowedHeaders(List.of("*"));
+        configuration.setExposedHeaders(Arrays.asList("Authorization", "Content-Disposition"));
         configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);
 

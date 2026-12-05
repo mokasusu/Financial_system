@@ -40,7 +40,7 @@ public class Assessment {
     private FinancialStatement financialStatement;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "company_id", nullable = false)
+    @JoinColumn(name = "company_id")
     private Company company;
 
     @Column(name = "assessment_version", nullable = false)

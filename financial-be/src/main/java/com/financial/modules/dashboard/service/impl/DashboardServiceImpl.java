@@ -2,6 +2,7 @@ package com.financial.modules.dashboard.service.impl;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.financial.common.exception.LoanApplicationNotFoundException;
 import com.financial.common.exception.StatementNotFoundException;
 import com.financial.modules.aianalysis.entity.*;
 import com.financial.modules.aianalysis.repository.AIAnalysisRepository;
@@ -20,10 +21,18 @@ import com.financial.modules.dashboard.service.DashboardService;
 import com.financial.modules.evaluationcriteria.entity.EvaluationCriteria;
 import com.financial.modules.evaluationcriteria.enums.ComparisonOperator;
 import com.financial.modules.evaluationcriteria.repository.EvaluationCriteriaRepository;
+import com.financial.modules.financialindicator.enums.EvaluationDirection;
 import com.financial.modules.financialstatement.entity.FinancialStatement;
 import com.financial.modules.financialstatement.entity.FinancialStatementItem;
+import com.financial.modules.financialstatement.entity.FinancialStatementItemDraft;
+import com.financial.modules.financialstatement.enums.FinancialStatementType;
 import com.financial.modules.financialstatement.enums.FinancialStatementStatus;
 import com.financial.modules.financialstatement.repository.FinancialStatementRepository;
+import com.financial.modules.industry.entity.IndustryGroup;
+import com.financial.modules.industry.entity.IndustryThreshold;
+import com.financial.modules.industry.service.IndustryService;
+import com.financial.modules.loanapplication.entity.LoanApplication;
+import com.financial.modules.loanapplication.repository.LoanApplicationRepository;
 import com.financial.modules.riskanalysis.entity.IdentifiedRisk;
 import com.financial.modules.riskanalysis.entity.RiskAnalysis;
 import com.financial.modules.riskanalysis.enums.RiskCategory;
@@ -33,8 +42,8 @@ import com.financial.modules.riskanalysis.repository.RiskAnalysisRepository;
 import com.financial.modules.validation.entity.ValidationExecution;
 import com.financial.modules.validation.entity.ValidationResult;
 import com.financial.modules.validation.repository.ValidationExecutionRepository;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -42,13 +51,15 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class DashboardServiceImpl implements DashboardService {
 
     private final CompanyRepository companyRepository;
@@ -60,6 +71,59 @@ public class DashboardServiceImpl implements DashboardService {
     private final AIAnalysisRepository aiAnalysisRepository;
     private final EvaluationCriteriaRepository evaluationCriteriaRepository;
     private final ObjectMapper objectMapper;
+    private final LoanApplicationRepository loanApplicationRepository;
+    private final IndustryService industryService;
+
+    public DashboardServiceImpl(
+            CompanyRepository companyRepository,
+            FinancialStatementRepository statementRepository,
+            FinancialCalculationRepository calculationRepository,
+            AssessmentRepository assessmentRepository,
+            ValidationExecutionRepository validationExecutionRepository,
+            RiskAnalysisRepository riskAnalysisRepository,
+            AIAnalysisRepository aiAnalysisRepository,
+            EvaluationCriteriaRepository evaluationCriteriaRepository,
+            ObjectMapper objectMapper) {
+        this(
+                companyRepository,
+                statementRepository,
+                calculationRepository,
+                assessmentRepository,
+                validationExecutionRepository,
+                riskAnalysisRepository,
+                aiAnalysisRepository,
+                evaluationCriteriaRepository,
+                objectMapper,
+                null,
+                null
+        );
+    }
+
+    @Autowired
+    public DashboardServiceImpl(
+            CompanyRepository companyRepository,
+            FinancialStatementRepository statementRepository,
+            FinancialCalculationRepository calculationRepository,
+            AssessmentRepository assessmentRepository,
+            ValidationExecutionRepository validationExecutionRepository,
+            RiskAnalysisRepository riskAnalysisRepository,
+            AIAnalysisRepository aiAnalysisRepository,
+            EvaluationCriteriaRepository evaluationCriteriaRepository,
+            ObjectMapper objectMapper,
+            LoanApplicationRepository loanApplicationRepository,
+            IndustryService industryService) {
+        this.companyRepository = companyRepository;
+        this.statementRepository = statementRepository;
+        this.calculationRepository = calculationRepository;
+        this.assessmentRepository = assessmentRepository;
+        this.validationExecutionRepository = validationExecutionRepository;
+        this.riskAnalysisRepository = riskAnalysisRepository;
+        this.aiAnalysisRepository = aiAnalysisRepository;
+        this.evaluationCriteriaRepository = evaluationCriteriaRepository;
+        this.objectMapper = objectMapper;
+        this.loanApplicationRepository = loanApplicationRepository;
+        this.industryService = industryService;
+    }
 
     private static final List<String> CORE_KPIS = List.of(
             "CURRENT_RATIO",
@@ -67,6 +131,20 @@ public class DashboardServiceImpl implements DashboardService {
             "ROA",
             "ROE"
     );
+
+    private static final Pattern QUARTER_PERIOD_PATTERN = Pattern.compile(
+            "(?:Q|QUÝ)\\s*(IV|III|II|I|[1-4])\\s*[/-]?\\s*(20\\d{2})" +
+                    "|(20\\d{2})\\s*[/-]?\\s*(?:Q|QUÝ)\\s*(IV|III|II|I|[1-4])",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern QUARTER_ONLY_PATTERN = Pattern.compile(
+            "(?:Q|QUÝ)\\s*(IV|III|II|I|[1-4])",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern REPORT_DATE_PATTERN = Pattern.compile(
+            "\\b(\\d{1,2})[/-](\\d{1,2})[/-](20\\d{2})\\b|\\b(20\\d{2})-(\\d{2})-(\\d{2})\\b"
+    );
+    private static final Pattern YEAR_PATTERN = Pattern.compile("20\\d{2}");
 
     private static final Map<String, String> KPI_NAMES = Map.of(
             "CURRENT_RATIO", "Khả năng thanh toán hiện hành",
@@ -112,8 +190,238 @@ public class DashboardServiceImpl implements DashboardService {
 
     @Override
     @Transactional(readOnly = true)
+    public List<DashboardFinancialGrowthPointDTO> getFinancialGrowth(Long userId, Long loanApplicationId) {
+        if (loanApplicationRepository == null) {
+            throw new IllegalStateException("Loan application repository is required for financial growth data.");
+        }
+
+        loanApplicationRepository.findByIdAndCreatedByIdAndDeletedFalse(loanApplicationId, userId)
+                .orElseThrow(() -> new LoanApplicationNotFoundException(loanApplicationId));
+
+        Map<String, FinancialStatement> latestStatementByPeriod = new HashMap<>();
+        statementRepository.findConfirmedByLoanApplicationIdAndProcessingStatus(
+                        loanApplicationId, FinancialStatementStatus.DATA_CONFIRMED)
+                .stream()
+                .filter(statement -> statement.getProcessingStatus() == FinancialStatementStatus.DATA_CONFIRMED)
+                .filter(statement -> !Boolean.TRUE.equals(statement.getIsDraft()))
+                .filter(statement -> !Boolean.TRUE.equals(statement.getDeleted()))
+                .forEach(statement -> {
+                    GrowthPeriod period = resolveGrowthPeriod(statement);
+                    if (period == null) {
+                        return;
+                    }
+                    FinancialStatement current = latestStatementByPeriod.get(period.key());
+                    if (current == null || isMoreRecentlyUpdated(statement, current)) {
+                        latestStatementByPeriod.put(period.key(), statement);
+                    }
+                });
+
+        return latestStatementByPeriod.values().stream()
+                .map(statement -> {
+                    GrowthPeriod period = resolveGrowthPeriod(statement);
+                    return DashboardFinancialGrowthPointDTO.builder()
+                            .periodKey(period.key())
+                            .periodLabel(period.label())
+                            .periodKind(period.kind())
+                            .netRevenue(findGrowthValue(statement.getItems(), "NET_REVENUE", Set.of("10"),
+                                    FinancialStatementType.INCOME_STATEMENT))
+                            .netProfit(findGrowthValue(statement.getItems(), "NET_PROFIT", Set.of("60"),
+                                    FinancialStatementType.INCOME_STATEMENT))
+                            .totalAssets(findGrowthValue(statement.getItems(), "TOTAL_ASSETS", Set.of("270", "280"),
+                                    FinancialStatementType.BALANCE_SHEET))
+                            .totalLiabilities(findGrowthValue(statement.getItems(), "TOTAL_LIABILITIES", Set.of("300"),
+                                    FinancialStatementType.BALANCE_SHEET))
+                            .build();
+                })
+                .sorted(Comparator.comparingInt(point -> growthPeriodOrder(point.getPeriodKey())))
+                .toList();
+    }
+
+    private BigDecimal findGrowthValue(
+            List<FinancialStatementItem> items,
+            String indicatorKey,
+            Set<String> codes,
+            FinancialStatementType statementType
+    ) {
+        if (items == null) {
+            return null;
+        }
+
+        for (FinancialStatementItem item : items) {
+            if (item.getKey() != null && indicatorKey.equalsIgnoreCase(item.getKey().trim())) {
+                return activeCurrentValue(item);
+            }
+        }
+
+        for (FinancialStatementItem item : items) {
+            if (codes.contains(item.getCode())
+                    && item.getStatementType() == statementType) {
+                return activeCurrentValue(item);
+            }
+        }
+        return null;
+    }
+
+    private BigDecimal activeCurrentValue(FinancialStatementItem item) {
+        FinancialStatementItemDraft draft = item.getDraft();
+        return draft != null && draft.getCurrentValue() != null
+                ? draft.getCurrentValue()
+                : item.getCurrentValue();
+    }
+
+    private GrowthPeriod resolveGrowthPeriod(FinancialStatement statement) {
+        String currentPeriodLabel = statement.getCurrentPeriodLabel();
+        String period = statement.getPeriod();
+        Integer fiscalYear = statement.getFiscalYear();
+
+        GrowthPeriod quarter = resolveExplicitQuarter(currentPeriodLabel, fiscalYear);
+        if (quarter == null) {
+            quarter = resolveExplicitQuarter(period, fiscalYear);
+        }
+        if (quarter != null) {
+            return quarter;
+        }
+
+        ReportDate reportDate = resolveReportDate(currentPeriodLabel);
+        if (reportDate == null) {
+            reportDate = resolveReportDate(period);
+        }
+        if (reportDate == null && statement.getAsOfDate() != null) {
+            reportDate = new ReportDate(statement.getAsOfDate().getYear(), statement.getAsOfDate().getMonthValue());
+        }
+        if (reportDate != null && reportDate.month() < 12) {
+            int quarterNumber = (reportDate.month() - 1) / 3 + 1;
+            return quarterPeriod(Integer.toString(reportDate.year()), Integer.toString(quarterNumber));
+        }
+
+        String year = fiscalYear != null
+                ? fiscalYear.toString()
+                : findYear(currentPeriodLabel);
+        if (year == null) {
+            year = findYear(period);
+        }
+        if (year == null && reportDate != null) {
+            year = Integer.toString(reportDate.year());
+        }
+        if (year == null) {
+            return null;
+        }
+        return new GrowthPeriod("FY" + year, "FY" + year, "annual");
+    }
+
+    private GrowthPeriod resolveExplicitQuarter(String periodText, Integer fiscalYear) {
+        if (periodText == null || periodText.isBlank()) {
+            return null;
+        }
+
+        Matcher quarterMatcher = QUARTER_PERIOD_PATTERN.matcher(periodText);
+        if (quarterMatcher.find()) {
+            String year = quarterMatcher.group(2) != null ? quarterMatcher.group(2) : quarterMatcher.group(3);
+            String quarterToken = quarterMatcher.group(1) != null ? quarterMatcher.group(1) : quarterMatcher.group(4);
+            return quarterPeriod(year, quarterToken);
+        }
+
+        Matcher quarterOnlyMatcher = QUARTER_ONLY_PATTERN.matcher(periodText);
+        String year = fiscalYear != null ? fiscalYear.toString() : findYear(periodText);
+        if (quarterOnlyMatcher.find() && year != null) {
+            return quarterPeriod(year, quarterOnlyMatcher.group(1));
+        }
+        return null;
+    }
+
+    private GrowthPeriod quarterPeriod(String year, String quarterToken) {
+        String quarter = switch (quarterToken.toUpperCase(Locale.ROOT)) {
+            case "I" -> "1";
+            case "II" -> "2";
+            case "III" -> "3";
+            case "IV" -> "4";
+            default -> quarterToken;
+        };
+        return new GrowthPeriod(year + "-Q" + quarter, "Q" + quarter + "/" + year, "quarter");
+    }
+
+    private ReportDate resolveReportDate(String periodText) {
+        if (periodText == null || periodText.isBlank()) {
+            return null;
+        }
+        Matcher dateMatcher = REPORT_DATE_PATTERN.matcher(periodText);
+        ReportDate lastDate = null;
+        while (dateMatcher.find()) {
+            int year = Integer.parseInt(dateMatcher.group(3) != null
+                    ? dateMatcher.group(3)
+                    : dateMatcher.group(4));
+            int month = Integer.parseInt(dateMatcher.group(2) != null
+                    ? dateMatcher.group(2)
+                    : dateMatcher.group(5));
+            if (month >= 1 && month <= 12) {
+                lastDate = new ReportDate(year, month);
+            }
+        }
+        return lastDate;
+    }
+
+    private String findYear(String periodText) {
+        if (periodText == null || periodText.isBlank()) {
+            return null;
+        }
+        Matcher yearMatcher = YEAR_PATTERN.matcher(periodText);
+        return yearMatcher.find() ? yearMatcher.group() : null;
+    }
+
+    private boolean isMoreRecentlyUpdated(FinancialStatement candidate, FinancialStatement current) {
+        LocalDateTime candidateUpdatedAt = candidate.getUpdatedAt() != null
+                ? candidate.getUpdatedAt()
+                : candidate.getCreatedAt();
+        LocalDateTime currentUpdatedAt = current.getUpdatedAt() != null
+                ? current.getUpdatedAt()
+                : current.getCreatedAt();
+        if (candidateUpdatedAt == null) {
+            return false;
+        }
+        if (currentUpdatedAt == null || candidateUpdatedAt.isAfter(currentUpdatedAt)) {
+            return true;
+        }
+        return candidateUpdatedAt.equals(currentUpdatedAt)
+                && candidate.getId() != null
+                && (current.getId() == null || candidate.getId() > current.getId());
+    }
+
+    private int growthPeriodOrder(String periodKey) {
+        if (periodKey.startsWith("FY")) {
+            return Integer.parseInt(periodKey.substring(2)) * 10;
+        }
+        int separator = periodKey.indexOf("-Q");
+        return Integer.parseInt(periodKey.substring(0, separator)) * 10
+                + Integer.parseInt(periodKey.substring(separator + 2));
+    }
+
+    private record GrowthPeriod(String key, String label, String kind) {
+    }
+
+    private record ReportDate(int year, int month) {
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public DashboardOverviewResponse getDashboardOverview(Long userId, String period, Long financialStatementId) {
-        log.info("Aggregating complete dashboard overview for user ID {}, period: {}, statementId: {}", userId, period, financialStatementId);
+        return getDashboardOverview(userId, null, period, financialStatementId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public DashboardOverviewResponse getDashboardOverview(
+            Long userId,
+            Long loanApplicationId,
+            String period,
+            Long financialStatementId
+    ) {
+        log.info("Aggregating complete dashboard overview for user ID {}, loanAppId: {}, period: {}, statementId: {}",
+                userId, loanApplicationId, period, financialStatementId);
+
+        LoanApplication loanApplication = resolveActiveLoanApplication(userId, loanApplicationId, financialStatementId);
+        if (loanApplication != null) {
+            return buildLoanApplicationDashboard(loanApplication, period, financialStatementId);
+        }
 
         Optional<Company> companyOpt = companyRepository.findByUserIdAndDeletedFalse(userId);
         if (companyOpt.isEmpty()) {
@@ -126,10 +434,141 @@ public class DashboardServiceImpl implements DashboardService {
             return buildEmptyStatementDashboard(company);
         }
 
-        DashboardContextResponse context = buildContext(company, statement);
+        return assembleOverview(buildContext(company, statement), statement, null);
+    }
+
+    private LoanApplication resolveActiveLoanApplication(Long userId, Long loanApplicationId, Long financialStatementId) {
+        if (loanApplicationRepository == null) {
+            return null;
+        }
+        if (loanApplicationId != null) {
+            return loanApplicationRepository.findByIdAndCreatedByIdAndDeletedFalse(loanApplicationId, userId)
+                    .orElse(null);
+        }
+        if (financialStatementId != null) {
+            Optional<FinancialStatement> stOpt = statementRepository.findByIdAndDeletedFalse(financialStatementId);
+            if (stOpt.isPresent()) {
+                FinancialStatement st = stOpt.get();
+                if (st.getLoanApplication() != null && st.getLoanApplication().getCreatedBy() != null
+                        && st.getLoanApplication().getCreatedBy().getId().equals(userId)) {
+                    return st.getLoanApplication();
+                }
+            }
+        }
+        return loanApplicationRepository.findTopByCreatedByIdAndDeletedFalseOrderByUpdatedAtDesc(userId)
+                .orElse(null);
+    }
+
+    private DashboardOverviewResponse buildLoanApplicationDashboard(
+            LoanApplication loanApp,
+            String period,
+            Long statementId
+    ) {
+        FinancialStatement statement = resolveLoanStatement(loanApp, period, statementId);
+        IndustryGroup ig = loanApp.getIndustryGroup();
+
+        if (statement == null) {
+            DashboardContextResponse context = DashboardContextResponse.builder()
+                    .loanApplicationId(loanApp.getId())
+                    .loanApplicationCode(loanApp.getApplicationCode())
+                    .industryGroupId(ig != null ? ig.getId() : null)
+                    .industryGroupCode(ig != null ? ig.getGroupCode() : null)
+                    .industryGroupName(ig != null ? ig.getGroupName() : null)
+                    .companyName(loanApp.getCompanyName())
+                    .taxCode(loanApp.getTaxCode())
+                    .businessSector(loanApp.getBusinessDetail() != null ? loanApp.getBusinessDetail() : (ig != null ? ig.getGroupName() : null))
+                    .hasCompany(true)
+                    .hasFinancialStatement(false)
+                    .dataStatus("NO_FINANCIAL_STATEMENT")
+                    .build();
+
+            DashboardDataStatusDTO statuses = DashboardDataStatusDTO.builder()
+                    .companyStatus("READY")
+                    .statementStatus("NO_FINANCIAL_STATEMENT")
+                    .calculationStatus("NO_FINANCIAL_STATEMENT")
+                    .validationStatus("NO_FINANCIAL_STATEMENT")
+                    .assessmentStatus("NO_FINANCIAL_STATEMENT")
+                    .riskStatus("NO_FINANCIAL_STATEMENT")
+                    .aiStatus("NO_FINANCIAL_STATEMENT")
+                    .build();
+
+            return DashboardOverviewResponse.builder()
+                    .context(context)
+                    .dataStatuses(statuses)
+                    .coreKpis(Collections.emptyList())
+                    .financialRatios(Collections.emptyList())
+                    .visualAnalytics(DashboardVisualAnalyticsResponse.builder()
+                            .ratioComparisons(Collections.emptyList())
+                            .capitalStructure(null)
+                            .categoryOverview(Collections.emptyList())
+                            .build())
+                    .validation(buildEmptyValidationResponse("NO_FINANCIAL_STATEMENT"))
+                    .riskOverview(buildEmptyRiskResponse("NO_FINANCIAL_STATEMENT"))
+                    .aiCommentary(buildEmptyAICommentaryResponse("NO_FINANCIAL_STATEMENT"))
+                    .build();
+        }
+
+        DashboardContextResponse context = DashboardContextResponse.builder()
+                .loanApplicationId(loanApp.getId())
+                .loanApplicationCode(loanApp.getApplicationCode())
+                .industryGroupId(ig != null ? ig.getId() : null)
+                .industryGroupCode(ig != null ? ig.getGroupCode() : null)
+                .industryGroupName(ig != null ? ig.getGroupName() : null)
+                .companyName(loanApp.getCompanyName())
+                .taxCode(loanApp.getTaxCode())
+                .businessSector(loanApp.getBusinessDetail() != null ? loanApp.getBusinessDetail() : (ig != null ? ig.getGroupName() : null))
+                .accountingStandard(statement.getAccountingStandard())
+                .selectedPeriod(statement.getPeriod() != null ? statement.getPeriod() : (statement.getFiscalYear() != null ? String.valueOf(statement.getFiscalYear()) : null))
+                .currencyUnit(statement.getUnit() != null ? statement.getUnit() : "VND")
+                .financialStatementId(statement.getId())
+                .fileName(statement.getFileName())
+                .financialStatementProcessingStatus(statement.getProcessingStatus().name())
+                .hasCompany(true)
+                .hasFinancialStatement(true)
+                .dataStatus(statement.getProcessingStatus() == FinancialStatementStatus.DATA_CONFIRMED ? "READY" : statement.getProcessingStatus().name())
+                .build();
+
+        return assembleOverview(context, statement, ig != null ? ig.getId() : null);
+    }
+
+    private FinancialStatement resolveLoanStatement(LoanApplication loanApp, String period, Long statementId) {
+        if (statementId != null) {
+            FinancialStatement st = statementRepository.findByIdAndDeletedFalse(statementId)
+                    .orElseThrow(() -> new StatementNotFoundException("Không tìm thấy báo cáo tài chính ID: " + statementId));
+            if (st.getLoanApplication() == null || !st.getLoanApplication().getId().equals(loanApp.getId())) {
+                throw new StatementNotFoundException("Báo cáo tài chính không thuộc hồ sơ vay vốn đang chọn.");
+            }
+            return st;
+        }
+
+        List<FinancialStatement> all = statementRepository
+                .findByLoanApplicationIdAndDeletedFalseOrderByFiscalYearDescCreatedAtDesc(loanApp.getId());
+        if (all.isEmpty()) {
+            return null;
+        }
+        if (period != null && !period.isBlank()) {
+            for (FinancialStatement s : all) {
+                if (period.trim().equalsIgnoreCase(s.getPeriod())
+                        || (s.getFiscalYear() != null && period.trim().equals(String.valueOf(s.getFiscalYear())))) {
+                    return s;
+                }
+            }
+        }
+        for (FinancialStatement s : all) {
+            if (s.getProcessingStatus() == FinancialStatementStatus.DATA_CONFIRMED) {
+                return s;
+            }
+        }
+        return all.get(0);
+    }
+
+    private DashboardOverviewResponse assembleOverview(
+            DashboardContextResponse context,
+            FinancialStatement statement,
+            Long industryGroupId
+    ) {
         boolean isConfirmed = statement.getProcessingStatus() == FinancialStatementStatus.DATA_CONFIRMED;
 
-        // Validation execution can be present even for statements in review
         ValidationExecution validationExecution = validationExecutionRepository
                 .findTopByFinancialStatementIdOrderByExecutedAtDesc(statement.getId()).orElse(null);
         DashboardValidationResponse validationResponse = buildValidationResponse(validationExecution, statement);
@@ -161,7 +600,6 @@ public class DashboardServiceImpl implements DashboardService {
                     .build();
         }
 
-        // Statement is confirmed: load upstream records
         FinancialCalculation calculation = calculationRepository
                 .findTopByFinancialStatementIdOrderByCalculationVersionDesc(statement.getId()).orElse(null);
         Assessment assessment = assessmentRepository
@@ -176,9 +614,12 @@ public class DashboardServiceImpl implements DashboardService {
 
         Map<String, FinancialCalculationResult> calcMap = extractCalcMap(calculation);
         Map<String, AssessmentDetail> detailMap = extractDetailMap(assessment);
+        Map<String, IndustryThreshold> thresholdMap = industryService != null
+                ? industryService.getEffectiveThresholdMap(industryGroupId)
+                : Collections.emptyMap();
 
-        List<DashboardKPIResponse> coreKpis = buildCoreKpis(calcMap, detailMap);
-        List<DashboardCategoryResponse> categories = buildCategoryResponses(calcMap, detailMap);
+        List<DashboardKPIResponse> coreKpis = buildCoreKpis(calcMap, detailMap, thresholdMap);
+        List<DashboardCategoryResponse> categories = buildCategoryResponses(calcMap, detailMap, thresholdMap);
         DashboardVisualAnalyticsResponse visualAnalytics = buildVisualAnalytics(calcMap, detailMap, statement, categories);
         DashboardRiskResponse riskResponse = buildRiskResponse(riskAnalysis, null, null, null);
         DashboardAICommentaryResponse aiCommentary = buildAICommentaryResponse(aiAnalysis);
@@ -519,6 +960,7 @@ public class DashboardServiceImpl implements DashboardService {
                 .selectedPeriod(statement.getPeriod())
                 .currencyUnit(statement.getUnit() != null ? statement.getUnit() : "VND")
                 .financialStatementId(statement.getId())
+                .fileName(statement.getFileName())
                 .financialStatementProcessingStatus(statement.getProcessingStatus().name())
                 .hasCompany(true)
                 .hasFinancialStatement(true)
@@ -626,11 +1068,20 @@ public class DashboardServiceImpl implements DashboardService {
             Map<String, FinancialCalculationResult> calcMap,
             Map<String, AssessmentDetail> detailMap
     ) {
+        return buildCoreKpis(calcMap, detailMap, Collections.emptyMap());
+    }
+
+    private List<DashboardKPIResponse> buildCoreKpis(
+            Map<String, FinancialCalculationResult> calcMap,
+            Map<String, AssessmentDetail> detailMap,
+            Map<String, IndustryThreshold> thresholdMap
+    ) {
         List<DashboardKPIResponse> kpis = new ArrayList<>();
 
         for (String code : CORE_KPIS) {
             FinancialCalculationResult calc = calcMap.get(code);
             AssessmentDetail detail = detailMap.get(code);
+            IndustryThreshold indThreshold = thresholdMap.get(code);
 
             String name = (calc != null && calc.getRatioName() != null)
                     ? calc.getRatioName()
@@ -651,21 +1102,41 @@ public class DashboardServiceImpl implements DashboardService {
             BigDecimal threshold = null;
             String operator = null;
             String evalStatus = "NOT_CONFIGURED";
+            BigDecimal safeVal = null;
+            BigDecimal warnVal = null;
+            BigDecimal benchVal = null;
+            String dirStr = null;
+            String bandStatus = value == null ? "INSUFFICIENT_DATA" : null;
 
-            if (detail != null) {
+            if (indThreshold != null && industryService != null) {
+                safeVal = indThreshold.getSafeThreshold();
+                warnVal = indThreshold.getWarningThreshold();
+                benchVal = indThreshold.getIndustryBenchmark();
+                dirStr = indThreshold.getDirection() != null ? indThreshold.getDirection().name() : null;
+                threshold = safeVal;
+                operator = indThreshold.getDirection() == EvaluationDirection.LOWER_IS_BETTER ? "<=" : ">=";
+                IndustryService.RatioBandEvaluation bandEval = industryService.evaluateRatioBand(code, value, indThreshold);
+                bandStatus = bandEval.band();
+                evalStatus = "SAFE".equals(bandStatus) ? "PASS" : (value == null ? "INSUFFICIENT_DATA" : "FAIL");
+                explanation = bandEval.explanation();
+            } else if (detail != null) {
                 threshold = detail.getThresholdValueSnapshot();
+                safeVal = detail.getSafeThresholdSnapshot() != null ? detail.getSafeThresholdSnapshot() : threshold;
+                warnVal = detail.getWarningThresholdSnapshot();
+                benchVal = detail.getIndustryBenchmarkSnapshot();
+                bandStatus = detail.getBandStatusSnapshot();
                 operator = toOperatorSymbol(detail.getComparisonOperatorSnapshot());
                 evalStatus = detail.getEvaluationStatus() != null ? detail.getEvaluationStatus().name() : "NOT_CONFIGURED";
                 if (detail.getEvaluationExplanation() != null && !detail.getEvaluationExplanation().isBlank()) {
                     explanation = detail.getEvaluationExplanation();
                 }
             } else {
-                // Lookup criteria if assessment not run yet
                 List<EvaluationCriteria> criteriaList = evaluationCriteriaRepository
                         .findByRatioDefinitionRatioCodeAndIsActiveTrue(code);
                 if (!criteriaList.isEmpty()) {
                     EvaluationCriteria ec = criteriaList.get(0);
                     threshold = ec.getThresholdValue();
+                    safeVal = threshold;
                     operator = toOperatorSymbol(ec.getComparisonOperator());
                     evalStatus = "NOT_EVALUATED";
                 }
@@ -685,6 +1156,11 @@ public class DashboardServiceImpl implements DashboardService {
                     .configuredThreshold(threshold)
                     .comparisonOperator(operator)
                     .explanation(explanation)
+                    .safeThreshold(safeVal)
+                    .warningThreshold(warnVal)
+                    .industryBenchmark(benchVal)
+                    .direction(dirStr)
+                    .bandStatus(bandStatus)
                     .build());
         }
 
@@ -694,6 +1170,14 @@ public class DashboardServiceImpl implements DashboardService {
     private List<DashboardCategoryResponse> buildCategoryResponses(
             Map<String, FinancialCalculationResult> calcMap,
             Map<String, AssessmentDetail> detailMap
+    ) {
+        return buildCategoryResponses(calcMap, detailMap, Collections.emptyMap());
+    }
+
+    private List<DashboardCategoryResponse> buildCategoryResponses(
+            Map<String, FinancialCalculationResult> calcMap,
+            Map<String, AssessmentDetail> detailMap,
+            Map<String, IndustryThreshold> thresholdMap
     ) {
         List<DashboardCategoryResponse> categories = new ArrayList<>();
 
@@ -705,6 +1189,7 @@ public class DashboardServiceImpl implements DashboardService {
             for (String code : entry.getValue()) {
                 FinancialCalculationResult calc = calcMap.get(code);
                 AssessmentDetail detail = detailMap.get(code);
+                IndustryThreshold indThreshold = thresholdMap.get(code);
 
                 String name = (calc != null && calc.getRatioName() != null)
                         ? calc.getRatioName()
@@ -731,9 +1216,30 @@ public class DashboardServiceImpl implements DashboardService {
                 BigDecimal threshold = null;
                 String operator = null;
                 String evalStatus = "NOT_CONFIGURED";
+                BigDecimal safeVal = null;
+                BigDecimal warnVal = null;
+                BigDecimal benchVal = null;
+                String dirStr = null;
+                Boolean isKeyRatio = null;
+                String bandStatus = value == null ? "INSUFFICIENT_DATA" : null;
 
-                if (detail != null) {
+                if (indThreshold != null && industryService != null) {
+                    safeVal = indThreshold.getSafeThreshold();
+                    warnVal = indThreshold.getWarningThreshold();
+                    benchVal = indThreshold.getIndustryBenchmark();
+                    dirStr = indThreshold.getDirection() != null ? indThreshold.getDirection().name() : null;
+                    isKeyRatio = indThreshold.getIsKeyRatio();
+                    threshold = safeVal;
+                    operator = indThreshold.getDirection() == EvaluationDirection.LOWER_IS_BETTER ? "<=" : ">=";
+                    IndustryService.RatioBandEvaluation bandEval = industryService.evaluateRatioBand(code, value, indThreshold);
+                    bandStatus = bandEval.band();
+                    evalStatus = "SAFE".equals(bandStatus) ? "PASS" : (value == null ? "INSUFFICIENT_DATA" : "FAIL");
+                } else if (detail != null) {
                     threshold = detail.getThresholdValueSnapshot();
+                    safeVal = detail.getSafeThresholdSnapshot() != null ? detail.getSafeThresholdSnapshot() : threshold;
+                    warnVal = detail.getWarningThresholdSnapshot();
+                    benchVal = detail.getIndustryBenchmarkSnapshot();
+                    bandStatus = detail.getBandStatusSnapshot();
                     operator = toOperatorSymbol(detail.getComparisonOperatorSnapshot());
                     evalStatus = detail.getEvaluationStatus() != null ? detail.getEvaluationStatus().name() : "NOT_CONFIGURED";
                 } else {
@@ -742,6 +1248,7 @@ public class DashboardServiceImpl implements DashboardService {
                     if (!criteriaList.isEmpty()) {
                         EvaluationCriteria ec = criteriaList.get(0);
                         threshold = ec.getThresholdValue();
+                        safeVal = threshold;
                         operator = toOperatorSymbol(ec.getComparisonOperator());
                         evalStatus = "NOT_EVALUATED";
                     }
@@ -759,6 +1266,12 @@ public class DashboardServiceImpl implements DashboardService {
                         .threshold(threshold)
                         .comparisonOperator(operator)
                         .missingDataExplanation(missingExp)
+                        .safeThreshold(safeVal)
+                        .warningThreshold(warnVal)
+                        .industryBenchmark(benchVal)
+                        .direction(dirStr)
+                        .isKeyRatio(isKeyRatio)
+                        .bandStatus(bandStatus)
                         .build());
             }
 
@@ -791,8 +1304,13 @@ public class DashboardServiceImpl implements DashboardService {
                         .configuredThreshold(r.getThreshold())
                         .comparisonOperator(r.getComparisonOperator())
                         .evaluationStatus(r.getEvaluationStatus())
-                        .industryBenchmark(null)
-                        .benchmarkStatus("NOT_CONFIGURED")
+                        .industryBenchmark(r.getIndustryBenchmark())
+                        .benchmarkStatus(r.getIndustryBenchmark() != null ? "CONFIGURED" : "NOT_CONFIGURED")
+                        .safeThreshold(r.getSafeThreshold())
+                        .warningThreshold(r.getWarningThreshold())
+                        .direction(r.getDirection())
+                        .isKeyRatio(r.getIsKeyRatio())
+                        .bandStatus(r.getBandStatus())
                         .build());
             }
         }

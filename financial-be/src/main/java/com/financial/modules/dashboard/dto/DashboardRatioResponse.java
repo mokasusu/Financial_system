@@ -47,5 +47,23 @@ public class DashboardRatioResponse {
 
     @Schema(description = "Explanation when data is missing or calculation failed")
     private String missingDataExplanation;
+
+    @Schema(description = "Industry safe threshold (Green)", example = "1.0000")
+    private BigDecimal safeThreshold;
+
+    @Schema(description = "Industry warning threshold (Amber)", example = "0.7000")
+    private BigDecimal warningThreshold;
+
+    @Schema(description = "Industry benchmark value", example = "1.0000")
+    private BigDecimal industryBenchmark;
+
+    @Schema(description = "Evaluation direction (HIGHER_IS_BETTER / LOWER_IS_BETTER)", example = "HIGHER_IS_BETTER")
+    private String direction;
+
+    @Schema(description = "Whether included in 8 key benchmark chart ratios", example = "true")
+    private Boolean isKeyRatio;
+
+    @Schema(description = "Backend-evaluated 3-tier band status (SAFE / WARNING / DANGER / INSUFFICIENT_DATA)", example = "SAFE")
+    private String bandStatus;
 }
 

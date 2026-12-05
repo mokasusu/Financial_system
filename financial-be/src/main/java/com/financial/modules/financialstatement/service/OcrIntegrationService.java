@@ -3,6 +3,7 @@ package com.financial.modules.financialstatement.service;
 import com.financial.common.config.AsyncConfig;
 import com.financial.common.exception.OcrApiException;
 import com.financial.common.exception.OcrTimeoutException;
+import com.financial.common.storage.SupabaseStorageService;
 import com.financial.modules.financialstatement.client.OcrApiClient;
 import com.financial.modules.financialstatement.entity.FinancialStatement;
 import com.financial.modules.financialstatement.entity.FinancialStatementItem;
@@ -12,6 +13,7 @@ import com.financial.modules.financialstatement.repository.FinancialStatementIte
 import com.financial.modules.financialstatement.repository.FinancialStatementRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,33 +32,72 @@ public class OcrIntegrationService {
     private final FinancialStatementItemRepository itemRepository;
     private final OcrApiClient ocrApiClient;
     private final FinancialIndicatorMappingService mappingService;
+    private final SupabaseStorageService supabaseStorageService;
 
     public OcrIntegrationService(
             FinancialStatementRepository statementRepository,
             FinancialStatementItemRepository itemRepository,
             OcrApiClient ocrApiClient,
             FinancialIndicatorMappingService mappingService) {
+        this(statementRepository, itemRepository, ocrApiClient, mappingService, null);
+    }
+
+    @Autowired
+    public OcrIntegrationService(
+            FinancialStatementRepository statementRepository,
+            FinancialStatementItemRepository itemRepository,
+            OcrApiClient ocrApiClient,
+            FinancialIndicatorMappingService mappingService,
+            SupabaseStorageService supabaseStorageService) {
         this.statementRepository = statementRepository;
         this.itemRepository = itemRepository;
         this.ocrApiClient = ocrApiClient;
         this.mappingService = mappingService;
+        this.supabaseStorageService = supabaseStorageService;
     }
 
-    /**
-     * Executes background OCR extraction on the dedicated ocrTaskExecutor thread pool.
-     * Never blocks the HTTP client thread.
-     */
     @Async(AsyncConfig.OCR_TASK_EXECUTOR)
     public void processFinancialStatementAsync(Long statementId) {
+        executeOcrJob(statementId, null, false);
+    }
+
+    @Async(AsyncConfig.OCR_TASK_EXECUTOR)
+    public void processFinancialStatementAsync(Long statementId, byte[] preloadedFileBytes) {
+        executeOcrJob(statementId, preloadedFileBytes, false);
+    }
+
+    @Async(AsyncConfig.OCR_TASK_EXECUTOR)
+    public void processFinancialStatementAsync(Long statementId, byte[] preloadedFileBytes, boolean storeImages) {
+        executeOcrJob(statementId, preloadedFileBytes, storeImages);
+    }
+
+    private FinancialStatement loadStatementWithRetry(Long statementId) {
+        for (int attempt = 1; attempt <= 5; attempt++) {
+            FinancialStatement statement = statementRepository.findById(statementId).orElse(null);
+            if (statement != null) {
+                return statement;
+            }
+            if (attempt < 5) {
+                try {
+                    Thread.sleep(200L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void executeOcrJob(Long statementId, byte[] preloadedFileBytes, boolean storeImages) {
         log.info("Starting background OCR job for financial statement ID: {}", statementId);
 
-        FinancialStatement statement = statementRepository.findById(statementId).orElse(null);
+        FinancialStatement statement = loadStatementWithRetry(statementId);
         if (statement == null) {
-            log.error("Statement ID {} not found for background OCR processing", statementId);
+            log.error("Statement ID {} not found for background OCR processing after retries", statementId);
             return;
         }
 
-        // Check if cancellation was already requested
         if (statement.getProcessingStatus() == FinancialStatementStatus.CANCEL_REQUESTED ||
             statement.getProcessingStatus() == FinancialStatementStatus.CANCELLED) {
             log.info("Statement ID {} was cancelled before OCR processing started", statementId);
@@ -66,30 +107,24 @@ public class OcrIntegrationService {
             return;
         }
 
-        // Update status to PROCESSING
         statement.setProcessingStatus(FinancialStatementStatus.PROCESSING);
         statement.setProcessingStartedAt(LocalDateTime.now());
         statementRepository.save(statement);
 
         try {
-            // Read stored file
-            File file = new File(statement.getFilePath());
-            if (!file.exists()) {
-                throw new IllegalStateException("Uploaded file not found on disk at: " + statement.getFilePath());
+            byte[] fileBytes = preloadedFileBytes;
+            if (fileBytes == null || fileBytes.length == 0) {
+                fileBytes = loadFileBytesFromStorage(statement);
             }
 
-            byte[] fileBytes = Files.readAllBytes(file.toPath());
-
-            // Call external OCR API (enforces 600s timeout)
             String ocrResponseJson = ocrApiClient.analyzeFinancialStatement(
                     fileBytes,
                     statement.getFileName(),
                     statement.getPeriod(),
-                    true,
-                    true
+                    false,
+                    storeImages
             );
 
-            // Re-fetch statement to check if cancelled while waiting for OCR
             statement = statementRepository.findById(statementId).orElse(null);
             if (statement == null) return;
 
@@ -102,16 +137,16 @@ public class OcrIntegrationService {
                 return;
             }
 
-            // Persist full original OCR JSON response
+            List<FinancialStatementItem> existingItems = itemRepository.findByFinancialStatementId(statementId);
+            if (!existingItems.isEmpty()) {
+                itemRepository.deleteAll(existingItems);
+                itemRepository.flush();
+            }
+
             statement.setOriginalOcrResponse(ocrResponseJson);
-
-            // Map standard indicators
             List<FinancialStatementItem> items = mappingService.mapOcrResponse(statement, ocrResponseJson);
-
-            // Persist items & drafts
             itemRepository.saveAll(items);
 
-            // Determine if review is needed
             boolean hasNeedsReview = items.stream()
                     .anyMatch(i -> i.getMappingStatus() == MappingStatus.NEEDS_REVIEW);
 
@@ -137,11 +172,26 @@ public class OcrIntegrationService {
         }
     }
 
+    private byte[] loadFileBytesFromStorage(FinancialStatement statement) throws Exception {
+        /*
+        if (supabaseStorageService != null && supabaseStorageService.isEnabled()
+                && statement.getSupabaseStoragePath() != null && !statement.getSupabaseStoragePath().isBlank()) {
+            return supabaseStorageService.downloadFile(statement.getSupabaseStoragePath());
+        }
+        */
+        if (statement.getFilePath() != null && !statement.getFilePath().isBlank()) {
+            File file = new File(statement.getFilePath());
+            if (file.exists()) {
+                return Files.readAllBytes(file.toPath());
+            }
+        }
+        throw new IllegalStateException("Uploaded file not found in Supabase or local storage for statement ID: " + statement.getId());
+    }
+
     @Transactional
     public void updateFailureStatus(Long statementId, String errorCode, String errorMessage) {
         FinancialStatement statement = statementRepository.findById(statementId).orElse(null);
         if (statement != null) {
-            // Do not overwrite CANCELLED status
             if (statement.getProcessingStatus() != FinancialStatementStatus.CANCELLED) {
                 statement.setProcessingStatus(FinancialStatementStatus.FAILED);
                 statement.setErrorCode(errorCode);
@@ -152,4 +202,3 @@ public class OcrIntegrationService {
         }
     }
 }
-

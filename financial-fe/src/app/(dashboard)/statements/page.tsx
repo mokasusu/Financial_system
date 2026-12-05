@@ -1,13 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useStatementStore } from "@/stores/statement-store";
+import { useLoanApplicationStore } from "@/stores/loan-application-store";
 import { statementService } from "@/features/statements/services";
-import type { FinancialStatement } from "@/features/statements/types";
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -16,8 +15,6 @@ import {
   Upload,
   ArrowRight,
   Clock,
-  CheckCircle2,
-  AlertTriangle,
   FileText,
   Trash2,
   Loader2,
@@ -30,12 +27,15 @@ export default function StatementsListPage() {
   const setStoreStatements = useStatementStore((state) => state.setStatements);
   const setActiveStatementId = useStatementStore((state) => state.setActiveStatementId);
   const activeStatementId = useStatementStore((state) => state.activeStatementId);
+  const activeLoanId = useLoanApplicationStore((state) => state.activeLoanApplicationId);
+  const activeLoan = useLoanApplicationStore((state) => state.activeLoanApplication);
 
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
-  const { data, isLoading, refetch } = useQuery({
-    queryKey: ["financial-statements-list"],
-    queryFn: () => statementService.listStatements(0, 20),
+  const { data, isLoading } = useQuery({
+    queryKey: ["financial-statements-list", activeLoanId],
+    queryFn: () => statementService.listStatements(0, 30, activeLoanId, true),
+    enabled: Boolean(activeLoanId),
   });
 
   const statements = data?.items || [];
@@ -79,6 +79,7 @@ export default function StatementsListPage() {
         return <Badge variant="safe">ĐÃ CHỐT SỐ LIỆU</Badge>;
       case "REVIEWING_DATA":
         return <Badge variant="warning">CHỜ ĐỐI SOÁT</Badge>;
+      case "PROCESSING":
       case "OCR_PROCESSING":
       case "QUEUED":
         return (
@@ -97,8 +98,10 @@ export default function StatementsListPage() {
   const getStepForStatus = (status?: string) => {
     switch (status) {
       case "QUEUED":
+      case "PROCESSING":
       case "OCR_PROCESSING":
         return 2;
+      case "COMPLETED":
       case "REVIEWING_DATA":
         return 3;
       case "DATA_CONFIRMED":
@@ -109,24 +112,29 @@ export default function StatementsListPage() {
   };
 
   return (
-    <div className="max-w-6xl mx-auto space-y-6">
-      {/* Top Banner & Action */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Hồ sơ Báo cáo Tài chính
-          </h1>
-          <p className="text-sm text-slate-500">
-            Quản lý các đợt số hóa BCTC, theo dõi tiến trình bóc tách OCR và kích hoạt chuỗi phân tích 7 bước
-          </p>
+    <div className="max-w-6xl mx-auto space-y-5">
+      {/* Thanh công cụ gọn (Không lặp h1 với TopHeader) */}
+      <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+        <div className="text-xs text-slate-600 truncate">
+          {activeLoan ? (
+            <span>
+              Hồ sơ đang chọn:{" "}
+              <strong className="text-slate-900">{activeLoan.companyName}</strong>{" "}
+              <span className="text-slate-400">({activeLoan.applicationCode})</span>
+            </span>
+          ) : (
+            <span>Chưa chọn Hồ sơ Yêu cầu Vay vốn</span>
+          )}
         </div>
 
         <Button
-          onClick={() => router.push("/statements/pipeline")}
-          className="bg-[#006c49] hover:bg-[#00563a] text-white shadow-xs font-semibold h-10 px-5"
+          onClick={() =>
+            router.push(activeLoanId ? "/statements/pipeline" : "/loan-applications")
+          }
+          className="bg-[#006c49] hover:bg-[#00563a] text-white shadow-2xs text-xs font-bold h-9 px-4 shrink-0"
         >
-          <Upload className="h-4 w-4 mr-2" />
-          Tải lên BCTC mới
+          <Upload className="h-3.5 w-3.5 mr-1.5" />
+          {activeLoanId ? "Thêm BCTC mới" : "Chọn hồ sơ để tải BCTC"}
         </Button>
       </div>
 
@@ -153,11 +161,13 @@ export default function StatementsListPage() {
             </div>
 
             <Button
-              onClick={() => router.push("/statements/pipeline")}
+              onClick={() =>
+                router.push(activeLoanId ? "/statements/pipeline" : "/loan-applications")
+              }
               className="bg-[#006c49] hover:bg-[#00563a] text-white shadow-xs font-semibold h-9 px-4 text-xs"
             >
               <Upload className="h-3.5 w-3.5 mr-1.5" />
-              Khởi động Quy trình 7 bước
+              {activeLoanId ? "Khởi động Quy trình 4 bước" : "Chọn hồ sơ để tải BCTC"}
             </Button>
           </div>
         </Card>
@@ -184,16 +194,25 @@ export default function StatementsListPage() {
 
                     <div className="flex items-center gap-3 text-xs text-slate-500">
                       <span>
-                        Kỳ báo cáo: <strong>{stmt.period}</strong>
+                        Kỳ báo cáo:{" "}
+                        <strong className="text-sm font-bold text-slate-900">{stmt.period}</strong>
                       </span>
                       <span>•</span>
                       <span>
-                        Ngày tải: {new Date(stmt.createdAt).toLocaleDateString("vi-VN")}
+                        Ngày tải:{" "}
+                        <strong className="font-semibold text-slate-800">
+                          {new Date(stmt.createdAt).toLocaleDateString("vi-VN")}
+                        </strong>
                       </span>
                       {stmt.fileSize && (
                         <>
                           <span>•</span>
-                          <span>{(stmt.fileSize / (1024 * 1024)).toFixed(1)} MB</span>
+                          <span>
+                            Dung lượng:{" "}
+                            <strong className="font-semibold text-slate-800">
+                              {(stmt.fileSize / (1024 * 1024)).toFixed(1)} MB
+                            </strong>
+                          </span>
                         </>
                       )}
                     </div>

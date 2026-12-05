@@ -22,10 +22,17 @@ public class FinancialStatementMapper {
                 ? statement.getItems().stream().map(this::toItemResponse).toList()
                 : Collections.emptyList();
 
+        String resolvedCompanyName = statement.getLoanApplication() != null
+                ? statement.getLoanApplication().getCompanyName()
+                : (statement.getCompany() != null ? statement.getCompany().getCompanyName() : null);
+
         return FinancialStatementResponse.builder()
                 .id(statement.getId())
+                .loanApplicationId(statement.getLoanApplication() != null ? statement.getLoanApplication().getId() : null)
+                .loanApplicationCode(statement.getLoanApplication() != null ? statement.getLoanApplication().getApplicationCode() : null)
                 .companyId(statement.getCompany() != null ? statement.getCompany().getId() : null)
-                .companyName(statement.getCompany() != null ? statement.getCompany().getCompanyName() : null)
+                .companyName(resolvedCompanyName)
+                .supabaseFileUrl(statement.getSupabaseFileUrl())
                 .fileName(statement.getFileName())
                 .fileSize(statement.getFileSize())
                 .contentType(statement.getContentType())

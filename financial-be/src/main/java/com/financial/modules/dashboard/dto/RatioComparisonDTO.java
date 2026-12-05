@@ -42,7 +42,22 @@ public class RatioComparisonDTO {
     @Schema(description = "Industry benchmark value (null if real benchmark dataset is not configured)", example = "null")
     private BigDecimal industryBenchmark;
 
-    @Schema(description = "Benchmark availability status", example = "NOT_CONFIGURED")
+    @Schema(description = "Benchmark availability status", example = "CONFIGURED")
     private String benchmarkStatus;
+
+    @Schema(description = "Safe threshold value", example = "1.5000")
+    private BigDecimal safeThreshold;
+
+    @Schema(description = "Warning threshold value", example = "1.0000")
+    private BigDecimal warningThreshold;
+
+    @Schema(description = "Evaluation direction", example = "HIGHER_IS_BETTER")
+    private String direction;
+
+    @Schema(description = "Whether selected as key benchmark ratio", example = "true")
+    private Boolean isKeyRatio;
+
+    @Schema(description = "3-tier band status (SAFE / WARNING / DANGER / INSUFFICIENT_DATA)", example = "SAFE")
+    private String bandStatus;
 }
 

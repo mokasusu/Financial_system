@@ -32,7 +32,9 @@ public class GlobalExceptionHandler {
                         AssessmentNotFoundException.class,
                         RiskAnalysisNotFoundException.class,
                         RiskRuleNotFoundException.class,
-                        AIAnalysisNotFoundException.class
+                        AIAnalysisNotFoundException.class,
+                        IndustryGroupNotFoundException.class,
+                        LoanApplicationNotFoundException.class
         })
         public ResponseEntity<ApiResponse<Void>> handleNotFoundException(RuntimeException ex) {
                 String errorCode = null;
@@ -60,6 +62,10 @@ public class GlobalExceptionHandler {
                         errorCode = rre.getErrorCode();
                 } else if (ex instanceof AIAnalysisNotFoundException aae) {
                         errorCode = aae.getErrorCode();
+                } else if (ex instanceof IndustryGroupNotFoundException ignfe) {
+                        errorCode = ignfe.getErrorCode();
+                } else if (ex instanceof LoanApplicationNotFoundException lanfe) {
+                        errorCode = lanfe.getErrorCode();
                 }
                 return ResponseEntity
                                 .status(HttpStatus.NOT_FOUND)
@@ -195,14 +201,36 @@ public class GlobalExceptionHandler {
                                                 "FILE_TOO_LARGE"));
         }
 
+        @ExceptionHandler(InvalidIndustryThresholdException.class)
+        public ResponseEntity<ApiResponse<Void>> handleInvalidIndustryThresholdException(
+                        InvalidIndustryThresholdException ex) {
+                return ResponseEntity
+                                .status(HttpStatus.BAD_REQUEST)
+                                .body(ApiResponse.error(ex.getMessage(), ex.getErrorCode()));
+        }
+
+        @ExceptionHandler(StorageOperationException.class)
+        public ResponseEntity<ApiResponse<Void>> handleStorageOperationException(
+                        StorageOperationException ex) {
+                return ResponseEntity
+                                .status(HttpStatus.BAD_GATEWAY)
+                                .body(ApiResponse.error(ex.getMessage(), ex.getErrorCode()));
+        }
+
         @ExceptionHandler({
                         EmailAlreadyExistsException.class,
                         CompanyAlreadyExistsException.class,
                         TaxCodeAlreadyExistsException.class,
-                        DuplicateCriteriaException.class
+                        DuplicateCriteriaException.class,
+                        DuplicateIndustryGroupException.class
         })
         public ResponseEntity<ApiResponse<Void>> handleConflictException(RuntimeException ex) {
-                String errorCode = ex instanceof DuplicateCriteriaException dce ? dce.getErrorCode() : null;
+                String errorCode = null;
+                if (ex instanceof DuplicateCriteriaException dce) {
+                        errorCode = dce.getErrorCode();
+                } else if (ex instanceof DuplicateIndustryGroupException dige) {
+                        errorCode = dige.getErrorCode();
+                }
                 return ResponseEntity
                                 .status(HttpStatus.CONFLICT)
                                 .body(ApiResponse.error(ex.getMessage(), errorCode));

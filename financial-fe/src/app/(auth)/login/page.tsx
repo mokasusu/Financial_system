@@ -10,16 +10,16 @@ import { AuthLayout } from "@/features/auth/components/auth-layout";
 import { GoogleLoginButton } from "@/features/auth/components/google-login-button";
 import { loginSchema, type LoginFormData } from "@/features/auth/schemas";
 import { authService } from "@/features/auth/services";
-import { companyService } from "@/features/company/services";
+import { loanApplicationService } from "@/features/loan-applications/services";
 import { useAuthStore } from "@/stores/auth-store";
-import { useCompanyStore } from "@/stores/company-store";
+import { useLoanApplicationStore } from "@/stores/loan-application-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 export default function LoginPage() {
   const router = useRouter();
   const setAuth = useAuthStore((state) => state.setAuth);
-  const setCurrentCompany = useCompanyStore((state) => state.setCurrentCompany);
+  const setLoanApplications = useLoanApplicationStore((state) => state.setLoanApplications);
 
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -51,19 +51,17 @@ export default function LoginPage() {
 
       setAuth(authResponse);
 
-      // 2. Check if user already owns a company
+      // 2. Check existing loan applications
       try {
-        const company = await companyService.getMyCompany();
-        setCurrentCompany(company);
-        router.push("/dashboard");
-      } catch (companyErr: unknown) {
-        // If 404 COMPANY_NOT_FOUND, redirect to onboarding
-        const status = (companyErr as { status?: number })?.status;
-        if (status === 404) {
-          router.push("/onboarding");
-        } else {
+        const page = await loanApplicationService.list({ page: 0, size: 50 });
+        setLoanApplications(page.items);
+        if (page.items.length > 0) {
           router.push("/dashboard");
+        } else {
+          router.push("/loan-applications?new=1");
         }
+      } catch {
+        router.push("/loan-applications");
       }
     } catch (err: unknown) {
       const message =

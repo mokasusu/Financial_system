@@ -21,11 +21,20 @@ public class FinancialStatementResponse {
     @Schema(description = "Financial statement ID", example = "1")
     private Long id;
 
+    @Schema(description = "Associated loan application ID", example = "5")
+    private Long loanApplicationId;
+
+    @Schema(description = "Associated loan application code", example = "HS-2026-0001")
+    private String loanApplicationCode;
+
     @Schema(description = "Associated company ID", example = "10")
     private Long companyId;
 
     @Schema(description = "Company registered name", example = "Công ty Cổ phần Sao Mai")
     private String companyName;
+
+    @Schema(description = "Supabase public/object reference URL")
+    private String supabaseFileUrl;
 
     @Schema(description = "Original uploaded file name", example = "BCTC_2023_Audited.pdf")
     private String fileName;

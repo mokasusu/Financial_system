@@ -3,10 +3,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { useAuthStore } from "@/stores/auth-store";
-import { useCompanyStore } from "@/stores/company-store";
-import { companyService } from "@/features/company/services";
+import { useLoanApplicationStore } from "@/stores/loan-application-store";
+import { loanApplicationService } from "@/features/loan-applications/services";
 import { Sidebar } from "@/components/layout/sidebar";
 import { TopHeader } from "@/components/layout/top-header";
+import { StatementCompareDrawer } from "@/features/statements/components/statement-compare-drawer";
 import { Loader2 } from "lucide-react";
 
 interface DashboardLayoutProps {
@@ -16,8 +17,7 @@ interface DashboardLayoutProps {
 export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const router = useRouter();
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
-  const currentCompany = useCompanyStore((state) => state.currentCompany);
-  const setCurrentCompany = useCompanyStore((state) => state.setCurrentCompany);
+  const setLoanApplications = useLoanApplicationStore((state) => state.setLoanApplications);
 
   const [isInitializing, setIsInitializing] = useState(true);
 
@@ -27,36 +27,28 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       return;
     }
 
-    const checkCompany = async () => {
-      if (currentCompany) {
-        setIsInitializing(false);
-        return;
-      }
-
+    const initWorkspace = async () => {
       try {
-        const company = await companyService.getMyCompany();
-        setCurrentCompany(company);
-        setIsInitializing(false);
-      } catch (err: unknown) {
-        const status = (err as { status?: number })?.status;
-        if (status === 404) {
-          // Người dùng chưa tạo doanh nghiệp, chuyển ngay tới trang Onboarding
-          router.replace("/onboarding");
-          return;
-        }
+        const page = await loanApplicationService.list({ page: 0, size: 100 });
+        setLoanApplications(page.items);
+      } catch {
+        // Allow entering workspace even if empty or offline
+      } finally {
         setIsInitializing(false);
       }
     };
 
-    checkCompany();
-  }, [isAuthenticated, currentCompany, router, setCurrentCompany]);
+    initWorkspace();
+  }, [isAuthenticated, router, setLoanApplications]);
 
   if (isInitializing) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50">
         <div className="flex flex-col items-center gap-3">
           <Loader2 className="h-8 w-8 animate-spin text-[#006c49]" />
-          <p className="text-sm font-medium text-slate-600">Đang khởi tạo không gian làm việc...</p>
+          <p className="text-sm font-medium text-slate-600">
+            Đang khởi tạo không gian thẩm định tín dụng...
+          </p>
         </div>
       </div>
     );
@@ -64,12 +56,14 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
 
   return (
     <div className="min-h-screen flex bg-slate-50/60 antialiased">
-      <Sidebar />
+      <div className="print:hidden">
+        <Sidebar />
+      </div>
       <div className="flex-1 flex flex-col min-w-0">
         <TopHeader />
-        <main className="flex-1 p-6 overflow-y-auto">{children}</main>
+        <main className="flex-1 p-6 print:p-0 overflow-y-auto">{children}</main>
       </div>
+      <StatementCompareDrawer />
     </div>
   );
 }
-

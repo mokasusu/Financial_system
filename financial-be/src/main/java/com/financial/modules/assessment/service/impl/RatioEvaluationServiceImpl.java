@@ -11,10 +11,13 @@ import com.financial.modules.evaluationcriteria.entity.EvaluationCriteria;
 import com.financial.modules.evaluationcriteria.enums.ComparisonOperator;
 import com.financial.modules.evaluationcriteria.repository.EvaluationCriteriaRepository;
 import com.financial.modules.financialindicator.entity.FinancialRatioDefinition;
+import com.financial.modules.financialindicator.enums.EvaluationDirection;
 import com.financial.modules.financialindicator.repository.FinancialRatioDefinitionRepository;
 import com.financial.modules.financialstatement.entity.FinancialStatement;
-import lombok.RequiredArgsConstructor;
+import com.financial.modules.industry.entity.IndustryThreshold;
+import com.financial.modules.industry.service.IndustryService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,12 +28,31 @@ import java.util.stream.Collectors;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class RatioEvaluationServiceImpl implements RatioEvaluationService {
 
     private final FinancialRatioDefinitionRepository ratioDefinitionRepository;
     private final EvaluationCriteriaRepository criteriaRepository;
     private final AssessmentMapper mapper;
+    private final IndustryService industryService;
+
+    public RatioEvaluationServiceImpl(
+            FinancialRatioDefinitionRepository ratioDefinitionRepository,
+            EvaluationCriteriaRepository criteriaRepository,
+            AssessmentMapper mapper) {
+        this(ratioDefinitionRepository, criteriaRepository, mapper, null);
+    }
+
+    @Autowired
+    public RatioEvaluationServiceImpl(
+            FinancialRatioDefinitionRepository ratioDefinitionRepository,
+            EvaluationCriteriaRepository criteriaRepository,
+            AssessmentMapper mapper,
+            IndustryService industryService) {
+        this.ratioDefinitionRepository = ratioDefinitionRepository;
+        this.criteriaRepository = criteriaRepository;
+        this.mapper = mapper;
+        this.industryService = industryService;
+    }
 
     @Override
     @Transactional(readOnly = true)
@@ -48,19 +70,32 @@ public class RatioEvaluationServiceImpl implements RatioEvaluationService {
                 ? calculation.getResults().stream()
                 .filter(r -> r.getRatioCode() != null)
                 .collect(Collectors.toMap(
-                        FinancialCalculationResult::getRatioCode,
+                        r -> r.getRatioCode().toUpperCase(),
                         Function.identity(),
                         (existing, replacement) -> existing
                 ))
                 : Collections.emptyMap();
 
+        Long industryGroupId = (statement.getLoanApplication() != null && statement.getLoanApplication().getIndustryGroup() != null)
+                ? statement.getLoanApplication().getIndustryGroup().getId()
+                : null;
+        Map<String, IndustryThreshold> industryThresholdMap = industryService != null
+                ? industryService.getEffectiveThresholdMap(industryGroupId)
+                : Collections.emptyMap();
+
         List<AssessmentDetail> details = new ArrayList<>();
 
         for (FinancialRatioDefinition ratioDef : ratioDefs) {
-            String ratioCode = ratioDef.getRatioCode();
+            String ratioCode = ratioDef.getRatioCode().toUpperCase();
             FinancialCalculationResult calcResult = calcResultMap.get(ratioCode);
+            IndustryThreshold industryThreshold = industryThresholdMap.get(ratioCode);
 
-            List<EvaluationCriteria> criteriaList = criteriaRepository.findByRatioDefinitionRatioCodeAndIsActiveTrue(ratioCode);
+            if (industryThreshold != null && industryService != null) {
+                details.add(evaluateWithIndustryThreshold(ratioDef, calcResult, industryThreshold));
+                continue;
+            }
+
+            List<EvaluationCriteria> criteriaList = criteriaRepository.findByRatioDefinitionRatioCodeAndIsActiveTrue(ratioDef.getRatioCode());
             EvaluationCriteria criterion = (!criteriaList.isEmpty()) ? criteriaList.get(0) : null;
 
             RatioEvaluationStatus evalStatus;
@@ -100,8 +135,67 @@ public class RatioEvaluationServiceImpl implements RatioEvaluationService {
             details.add(detail);
         }
 
-        log.debug("Evaluated {} ratio definitions for statement ID {}", details.size(), statement.getId());
         return details;
+    }
+
+    private AssessmentDetail evaluateWithIndustryThreshold(
+            FinancialRatioDefinition ratioDef,
+            FinancialCalculationResult calcResult,
+            IndustryThreshold threshold
+    ) {
+        String industryName = threshold.getIndustryGroup() != null
+                ? threshold.getIndustryGroup().getGroupName()
+                : "Đa ngành";
+        ComparisonOperator op = threshold.getDirection() == EvaluationDirection.LOWER_IS_BETTER
+                ? ComparisonOperator.LESS_THAN_OR_EQUAL
+                : ComparisonOperator.GREATER_THAN_OR_EQUAL;
+
+        if (calcResult == null || calcResult.getResultValue() == null || calcResult.getStatus() != CalculationStatus.SUCCESS) {
+            return AssessmentDetail.builder()
+                    .ratioDefinition(ratioDef)
+                    .ratioCodeSnapshot(ratioDef.getRatioCode())
+                    .ratioNameSnapshot(ratioDef.getRatioName())
+                    .category(ratioDef.getCategory())
+                    .calculatedValue(null)
+                    .unit(threshold.getUnit())
+                    .criterionSnapshot("Ngưỡng ngành: " + industryName)
+                    .comparisonOperatorSnapshot(op)
+                    .thresholdValueSnapshot(threshold.getSafeThreshold())
+                    .industryGroupNameSnapshot(industryName)
+                    .safeThresholdSnapshot(threshold.getSafeThreshold())
+                    .warningThresholdSnapshot(threshold.getWarningThreshold())
+                    .industryBenchmarkSnapshot(threshold.getIndustryBenchmark())
+                    .bandStatusSnapshot("INSUFFICIENT_DATA")
+                    .evaluationStatus(RatioEvaluationStatus.INSUFFICIENT_DATA)
+                    .evaluationExplanation(String.format("Chưa đủ dữ liệu BCTC để tính toán chỉ số '%s'.", ratioDef.getRatioName()))
+                    .build();
+        }
+
+        IndustryService.RatioBandEvaluation bandEval = industryService.evaluateRatioBand(
+                ratioDef.getRatioCode(), calcResult.getResultValue(), threshold
+        );
+        RatioEvaluationStatus evalStatus = "SAFE".equals(bandEval.band())
+                ? RatioEvaluationStatus.PASS
+                : RatioEvaluationStatus.FAIL;
+
+        return AssessmentDetail.builder()
+                .ratioDefinition(ratioDef)
+                .ratioCodeSnapshot(ratioDef.getRatioCode())
+                .ratioNameSnapshot(ratioDef.getRatioName())
+                .category(ratioDef.getCategory())
+                .calculatedValue(calcResult.getResultValue())
+                .unit(threshold.getUnit())
+                .criterionSnapshot("Ngưỡng ngành: " + industryName)
+                .comparisonOperatorSnapshot(op)
+                .thresholdValueSnapshot(threshold.getSafeThreshold())
+                .industryGroupNameSnapshot(industryName)
+                .safeThresholdSnapshot(threshold.getSafeThreshold())
+                .warningThresholdSnapshot(threshold.getWarningThreshold())
+                .industryBenchmarkSnapshot(threshold.getIndustryBenchmark())
+                .bandStatusSnapshot(bandEval.band())
+                .evaluationStatus(evalStatus)
+                .evaluationExplanation(bandEval.explanation())
+                .build();
     }
 
     private boolean evaluateCondition(BigDecimal actual, EvaluationCriteria criterion) {
@@ -162,4 +256,3 @@ public class RatioEvaluationServiceImpl implements RatioEvaluationService {
         }
     }
 }
-

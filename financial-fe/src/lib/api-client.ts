@@ -19,8 +19,16 @@ export const getBaseURL = (): string => {
       hostname === "localhost" ||
       hostname === "127.0.0.1" ||
       hostname === "::1";
+    const isPrivateLan =
+      /^192\.168\.\d+\.\d+$/.test(hostname) ||
+      /^10\.\d+\.\d+\.\d+$/.test(hostname) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(hostname);
 
-    if (!isLocalhost && (!cleaned || cleaned.includes("localhost") || cleaned.includes("127.0.0.1"))) {
+    if (isPrivateLan && (!cleaned || cleaned.includes("localhost") || cleaned.includes("127.0.0.1"))) {
+      return `http://${hostname}:8080`;
+    }
+
+    if (!isLocalhost && !isPrivateLan && (!cleaned || cleaned.includes("localhost") || cleaned.includes("127.0.0.1"))) {
       return "https://financial-system-jc3a.onrender.com";
     }
   }

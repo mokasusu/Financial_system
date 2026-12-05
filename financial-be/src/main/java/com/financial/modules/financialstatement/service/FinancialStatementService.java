@@ -22,6 +22,16 @@ public interface FinancialStatementService {
             Boolean enableAi,
             Boolean storeImages);
 
+    default FinancialStatementUploadResponse uploadFinancialStatement(
+            Long userId,
+            Long loanApplicationId,
+            MultipartFile file,
+            String period,
+            Boolean enableAi,
+            Boolean storeImages) {
+        return uploadFinancialStatement(userId, file, period, enableAi, storeImages);
+    }
+
     FinancialStatementStatusResponse triggerExtraction(Long userId, Long statementId);
 
     FinancialStatementStatusResponse getFinancialStatementStatus(Long userId, Long statementId);
@@ -48,10 +58,20 @@ public interface FinancialStatementService {
             FinancialStatementStatus status,
             Pageable pageable);
 
+    default PageResponse<FinancialStatementResponse> getFinancialStatements(
+            Long userId,
+            Long loanApplicationId,
+            Boolean includeDrafts,
+            Integer fiscalYear,
+            String period,
+            FinancialStatementStatus status,
+            Pageable pageable) {
+        return getFinancialStatements(userId, fiscalYear, period, status, pageable);
+    }
+
     void deleteFinancialStatement(Long userId, Long statementId);
 
     FinancialStatementResponse finalizeStatement(Long userId, Long statementId);
 
     void hardDeleteDraft(Long statementId);
 }
-

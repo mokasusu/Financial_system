@@ -22,7 +22,11 @@ public class AIAnalysisMapper {
         Long assessmentId = entity.getAssessment() != null ? entity.getAssessment().getId() : null;
         Long statementId = entity.getFinancialStatement() != null ? entity.getFinancialStatement().getId() : null;
         Long companyId = entity.getCompany() != null ? entity.getCompany().getId() : null;
-        String companyName = entity.getCompany() != null ? entity.getCompany().getCompanyName() : null;
+        String companyName = entity.getCompany() != null
+                ? entity.getCompany().getCompanyName()
+                : (entity.getFinancialStatement() != null && entity.getFinancialStatement().getLoanApplication() != null
+                        ? entity.getFinancialStatement().getLoanApplication().getCompanyName()
+                        : null);
 
         List<AIStrengthResponse> strengths = entity.getStrengths() != null
                 ? entity.getStrengths().stream().map(this::toStrengthResponse).toList()

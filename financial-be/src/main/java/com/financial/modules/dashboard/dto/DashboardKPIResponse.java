@@ -41,5 +41,20 @@ public class DashboardKPIResponse {
 
     @Schema(description = "Detailed explanation or missing-data reason", example = "Chỉ số đạt tiêu chuẩn an toàn thanh khoản")
     private String explanation;
+
+    @Schema(description = "Industry safe threshold (Green)", example = "1.5000")
+    private BigDecimal safeThreshold;
+
+    @Schema(description = "Industry warning threshold (Amber)", example = "1.0000")
+    private BigDecimal warningThreshold;
+
+    @Schema(description = "Industry benchmark value", example = "1.5000")
+    private BigDecimal industryBenchmark;
+
+    @Schema(description = "Evaluation direction (HIGHER_IS_BETTER / LOWER_IS_BETTER)", example = "HIGHER_IS_BETTER")
+    private String direction;
+
+    @Schema(description = "Backend-evaluated 3-tier band status (SAFE / WARNING / DANGER / INSUFFICIENT_DATA)", example = "SAFE")
+    private String bandStatus;
 }
 

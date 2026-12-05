@@ -1,5 +1,10 @@
 export interface DashboardContext {
-  companyId: number;
+  loanApplicationId?: number;
+  loanApplicationCode?: string;
+  industryGroupId?: number;
+  industryGroupCode?: string;
+  industryGroupName?: string;
+  companyId?: number;
   companyName: string;
   taxCode: string;
   businessSector?: string;
@@ -34,6 +39,11 @@ export interface DashboardKPI {
   configuredThreshold: number | null;
   comparisonOperator: string;
   explanation?: string;
+  safeThreshold?: number | null;
+  warningThreshold?: number | null;
+  industryBenchmark?: number | null;
+  direction?: "HIGHER_IS_BETTER" | "LOWER_IS_BETTER";
+  bandStatus?: "SAFE" | "WARNING" | "DANGER" | "INSUFFICIENT_DATA";
 }
 
 export interface RatioItem {
@@ -43,12 +53,21 @@ export interface RatioItem {
   unit: string;
   calculationStatus: string;
   evaluationStatus: string;
-  configuredThreshold: number | null;
+  configuredThreshold?: number | null;
+  threshold?: number | null;
   comparisonOperator: string;
   formula?: string;
+  safeThreshold?: number | null;
+  warningThreshold?: number | null;
+  industryBenchmark?: number | null;
+  direction?: "HIGHER_IS_BETTER" | "LOWER_IS_BETTER";
+  isKeyRatio?: boolean;
+  bandStatus?: "SAFE" | "WARNING" | "DANGER" | "INSUFFICIENT_DATA";
 }
 
 export interface DashboardCategory {
+  category?: string;
+  displayName?: string;
   categoryCode: string;
   categoryName: string;
   ratios: RatioItem[];
@@ -65,6 +84,11 @@ export interface RatioComparison {
   evaluationStatus: string;
   industryBenchmark: number | null;
   benchmarkStatus: string;
+  safeThreshold?: number | null;
+  warningThreshold?: number | null;
+  direction?: "HIGHER_IS_BETTER" | "LOWER_IS_BETTER";
+  isKeyRatio?: boolean;
+  bandStatus?: "SAFE" | "WARNING" | "DANGER" | "INSUFFICIENT_DATA";
 }
 
 export interface CapitalStructure {
@@ -183,13 +207,31 @@ export interface DashboardOverview {
 }
 
 export interface TrendDataPoint {
-  period: string;
-  value: number;
+  reportingPeriod: string;
+  financialStatementId: number | null;
+  calculationId: number | null;
   ratioCode: string;
+  ratioName?: string | null;
+  category?: string | null;
+  value: number | null;
+  unit?: string | null;
+  calculationStatus?: string | null;
 }
 
 export interface DashboardTrendResponse {
-  periodCount: number;
-  trends: TrendDataPoint[];
+  companyId: number | null;
+  companyName: string | null;
+  availablePeriods: string[];
+  trendData: TrendDataPoint[];
+}
+
+export interface DashboardFinancialGrowthPoint {
+  periodKey: string;
+  periodLabel: string;
+  periodKind: "annual" | "quarter";
+  netRevenue: number | null;
+  netProfit: number | null;
+  totalAssets: number | null;
+  totalLiabilities: number | null;
 }
 

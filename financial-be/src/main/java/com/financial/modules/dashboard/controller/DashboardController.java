@@ -51,9 +51,13 @@ public class DashboardController {
             @Parameter(description = "Optional reporting period filter (e.g. '2024')")
             @RequestParam(required = false) String period,
             @Parameter(description = "Optional financial statement ID filter")
-            @RequestParam(required = false) Long financialStatementId
+            @RequestParam(required = false) Long financialStatementId,
+            @Parameter(description = "Optional loan application ID filter")
+            @RequestParam(required = false) Long loanApplicationId
     ) {
-        DashboardOverviewResponse response = dashboardService.getDashboardOverview(userPrincipal.getId(), period, financialStatementId);
+        DashboardOverviewResponse response = loanApplicationId != null
+                ? dashboardService.getDashboardOverview(userPrincipal.getId(), loanApplicationId, period, financialStatementId)
+                : dashboardService.getDashboardOverview(userPrincipal.getId(), period, financialStatementId);
         return ResponseEntity.ok(ApiResponse.success("Dashboard overview retrieved successfully", response));
     }
 
@@ -119,6 +123,26 @@ public class DashboardController {
     ) {
         DashboardVisualAnalyticsResponse response = dashboardService.getVisualAnalytics(userPrincipal.getId(), period, financialStatementId);
         return ResponseEntity.ok(ApiResponse.success("Visual analytics data retrieved successfully", response));
+    }
+
+    @GetMapping("/financial-growth")
+    @Operation(
+            summary = "Get current financial amounts by confirmed reporting period",
+            description = "Returns current net revenue, net profit, total assets, and liabilities for each confirmed annual or quarterly report in a loan application."
+    )
+    @ApiResponses(value = {
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Financial growth data retrieved successfully"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Unauthorized"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Loan application not found")
+    })
+    public ResponseEntity<ApiResponse<List<DashboardFinancialGrowthPointDTO>>> getFinancialGrowth(
+            @AuthenticationPrincipal UserPrincipal userPrincipal,
+            @Parameter(description = "Loan application ID")
+            @RequestParam Long loanApplicationId
+    ) {
+        List<DashboardFinancialGrowthPointDTO> response =
+                dashboardService.getFinancialGrowth(userPrincipal.getId(), loanApplicationId);
+        return ResponseEntity.ok(ApiResponse.success("Financial growth data retrieved successfully", response));
     }
 
     @GetMapping("/validation")

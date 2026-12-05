@@ -3,6 +3,7 @@ package com.financial.modules.financialstatement.service.impl;
 import com.financial.common.config.OcrProperties;
 import com.financial.common.exception.*;
 import com.financial.common.response.PageResponse;
+import com.financial.common.storage.SupabaseStorageService;
 import com.financial.modules.aianalysis.entity.AIAnalysis;
 import com.financial.modules.aianalysis.repository.AIAnalysisRepository;
 import com.financial.modules.assessment.entity.Assessment;
@@ -22,6 +23,9 @@ import com.financial.modules.financialstatement.repository.FinancialStatementIte
 import com.financial.modules.financialstatement.repository.FinancialStatementRepository;
 import com.financial.modules.financialstatement.service.FinancialStatementService;
 import com.financial.modules.financialstatement.service.OcrIntegrationService;
+import com.financial.modules.loanapplication.entity.LoanApplication;
+import com.financial.modules.loanapplication.enums.LoanWorkflowStatus;
+import com.financial.modules.loanapplication.repository.LoanApplicationRepository;
 import com.financial.modules.riskanalysis.entity.RiskAnalysis;
 import com.financial.modules.riskanalysis.repository.RiskAnalysisRepository;
 import com.financial.modules.user.entity.User;
@@ -30,12 +34,16 @@ import com.financial.modules.validation.entity.ValidationExecution;
 import com.financial.modules.validation.repository.ValidationExecutionRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.File;
@@ -68,6 +76,8 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
     private final RiskAnalysisRepository riskAnalysisRepository;
     private final FinancialCalculationRepository calculationRepository;
     private final ValidationExecutionRepository validationExecutionRepository;
+    private final LoanApplicationRepository loanApplicationRepository;
+    private final SupabaseStorageService supabaseStorageService;
 
     public FinancialStatementServiceImpl(
             FinancialStatementRepository statementRepository,
@@ -83,6 +93,42 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
             RiskAnalysisRepository riskAnalysisRepository,
             FinancialCalculationRepository calculationRepository,
             ValidationExecutionRepository validationExecutionRepository) {
+        this(
+                statementRepository,
+                itemRepository,
+                draftRepository,
+                companyRepository,
+                userRepository,
+                ocrIntegrationService,
+                statementMapper,
+                ocrProperties,
+                aiAnalysisRepository,
+                assessmentRepository,
+                riskAnalysisRepository,
+                calculationRepository,
+                validationExecutionRepository,
+                null,
+                null
+        );
+    }
+
+    @Autowired
+    public FinancialStatementServiceImpl(
+            FinancialStatementRepository statementRepository,
+            FinancialStatementItemRepository itemRepository,
+            FinancialStatementItemDraftRepository draftRepository,
+            CompanyRepository companyRepository,
+            UserRepository userRepository,
+            OcrIntegrationService ocrIntegrationService,
+            FinancialStatementMapper statementMapper,
+            OcrProperties ocrProperties,
+            AIAnalysisRepository aiAnalysisRepository,
+            AssessmentRepository assessmentRepository,
+            RiskAnalysisRepository riskAnalysisRepository,
+            FinancialCalculationRepository calculationRepository,
+            ValidationExecutionRepository validationExecutionRepository,
+            LoanApplicationRepository loanApplicationRepository,
+            SupabaseStorageService supabaseStorageService) {
         this.statementRepository = statementRepository;
         this.itemRepository = itemRepository;
         this.draftRepository = draftRepository;
@@ -96,6 +142,8 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
         this.riskAnalysisRepository = riskAnalysisRepository;
         this.calculationRepository = calculationRepository;
         this.validationExecutionRepository = validationExecutionRepository;
+        this.loanApplicationRepository = loanApplicationRepository;
+        this.supabaseStorageService = supabaseStorageService;
     }
 
     @Override
@@ -106,27 +154,88 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
             String period,
             Boolean enableAi,
             Boolean storeImages) {
+        return uploadFinancialStatement(userId, null, file, period, enableAi, storeImages);
+    }
 
-        // 1. Verify User and Company ownership
+    @Override
+    @Transactional
+    public FinancialStatementUploadResponse uploadFinancialStatement(
+            Long userId,
+            Long loanApplicationId,
+            MultipartFile file,
+            String period,
+            Boolean enableAi,
+            Boolean storeImages) {
+
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new UserNotFoundException("User not found with ID: " + userId));
 
-        Company company = companyRepository.findByUserIdAndDeletedFalse(userId)
-                .orElseThrow(() -> new CompanyNotFoundException("No active company found for user ID: " + userId + ". Please create a company profile first."));
+        LoanApplication loanApplication = null;
+        Company company = null;
 
-        // 2. Validate File
+        if (loanApplicationRepository != null) {
+            if (loanApplicationId != null) {
+                loanApplication = loanApplicationRepository.findByIdAndCreatedByIdAndDeletedFalse(loanApplicationId, userId)
+                        .orElseThrow(() -> new LoanApplicationNotFoundException(loanApplicationId));
+            } else {
+                loanApplication = loanApplicationRepository.findTopByCreatedByIdAndDeletedFalseOrderByUpdatedAtDesc(userId)
+                        .orElse(null);
+            }
+            company = companyRepository.findByUserIdAndDeletedFalse(userId).orElse(null);
+            if (loanApplication == null && company == null) {
+                throw new LoanApplicationNotFoundException("Chưa có hồ sơ yêu cầu vay vốn nào. Vui lòng khởi tạo hồ sơ vay trước khi tải BCTC.");
+            }
+        } else {
+            company = companyRepository.findByUserIdAndDeletedFalse(userId)
+                    .orElseThrow(() -> new CompanyNotFoundException("No active company found for user ID: " + userId + ". Please create a company profile first."));
+        }
+
         validateFile(file);
-
-        // 3. Sanitize and store file
         String sanitizedFilename = sanitizeFilename(file.getOriginalFilename());
-        String storagePath = storeFileLocally(company.getId(), file, sanitizedFilename);
 
-        // 4. Create initial statement record in QUEUED status
+        byte[] fileBytes;
+        try {
+            fileBytes = file.getBytes();
+        } catch (IOException e) {
+            throw new InvalidFileException("Không thể đọc dữ liệu tệp tải lên: " + e.getMessage());
+        }
+
+        String localStoragePath = null;
+        String supabaseStoragePath = null;
+        String supabaseFileUrl = null;
+        Long folderId = loanApplication != null ? loanApplication.getId() : (company != null ? company.getId() : userId);
+
+        // Tạm thời comment phần lưu file BCTC lên Supabase Storage, chuyển sang lưu local trên ổ đĩa
+        /*
+        if (supabaseStorageService != null && supabaseStorageService.isEnabled()) {
+            String objectKey = "loans/" + folderId + "/" + System.currentTimeMillis() + "_"
+                    + UUID.randomUUID().toString().substring(0, 8) + "_" + sanitizedFilename;
+            SupabaseStorageService.StoredObjectInfo stored = supabaseStorageService.uploadFile(
+                    objectKey,
+                    fileBytes,
+                    file.getContentType()
+            );
+            supabaseStoragePath = stored.fullStoragePath();
+            supabaseFileUrl = stored.publicUrl();
+        } else {
+            localStoragePath = storeFileLocally(folderId, fileBytes, sanitizedFilename);
+        }
+        */
+        localStoragePath = storeFileLocally(folderId, fileBytes, sanitizedFilename);
+
+        if (loanApplication != null && loanApplication.getWorkflowStatus() == LoanWorkflowStatus.DRAFT) {
+            loanApplication.setWorkflowStatus(LoanWorkflowStatus.ANALYZING);
+            loanApplicationRepository.save(loanApplication);
+        }
+
         FinancialStatement statement = FinancialStatement.builder()
+                .loanApplication(loanApplication)
                 .company(company)
                 .uploadedBy(user)
                 .fileName(sanitizedFilename)
-                .filePath(storagePath)
+                .filePath(localStoragePath)
+                .supabaseStoragePath(supabaseStoragePath)
+                .supabaseFileUrl(supabaseFileUrl)
                 .fileSize(file.getSize())
                 .contentType(file.getContentType())
                 .period(period != null && !period.isBlank() ? period : "current")
@@ -137,12 +246,15 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
                 .build();
 
         FinancialStatement savedStatement = statementRepository.save(statement);
-        log.info("Financial statement record {} created in QUEUED status for company {}", savedStatement.getId(), company.getId());
+        log.info("Financial statement record {} created in QUEUED status (loanApp={}, company={})",
+                savedStatement.getId(),
+                loanApplication != null ? loanApplication.getId() : null,
+                company != null ? company.getId() : null);
 
-        // 5. Trigger asynchronous background OCR processing
-        ocrIntegrationService.processFinancialStatementAsync(savedStatement.getId());
+        Long statementId = savedStatement.getId();
+        boolean shouldStoreImages = Boolean.TRUE.equals(storeImages);
+        runAfterCommit(() -> ocrIntegrationService.processFinancialStatementAsync(statementId, fileBytes, shouldStoreImages));
 
-        // 6. Return immediate 202 Accepted response
         return FinancialStatementUploadResponse.builder()
                 .id(savedStatement.getId())
                 .status(FinancialStatementStatus.QUEUED)
@@ -161,9 +273,23 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
         FinancialStatement saved = statementRepository.save(statement);
 
         log.info("Triggering OCR extraction for statement ID: {}", statementId);
-        ocrIntegrationService.processFinancialStatementAsync(saved.getId());
+        Long targetStatementId = saved.getId();
+        runAfterCommit(() -> ocrIntegrationService.processFinancialStatementAsync(targetStatementId));
 
         return statementMapper.toStatusResponse(saved);
+    }
+
+    private void runAfterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
     }
 
     @Override
@@ -184,6 +310,18 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
     @Transactional(readOnly = true)
     public StatementFileDownload getStatementFile(Long userId, Long statementId) {
         FinancialStatement statement = getOwnedStatement(userId, statementId);
+        String contentType = statement.getContentType() != null && !statement.getContentType().isBlank()
+                ? statement.getContentType()
+                : "application/pdf";
+
+        /*
+        if (supabaseStorageService != null && supabaseStorageService.isEnabled()
+                && statement.getSupabaseStoragePath() != null && !statement.getSupabaseStoragePath().isBlank()) {
+            byte[] fileBytes = supabaseStorageService.downloadFile(statement.getSupabaseStoragePath());
+            return new StatementFileDownload(new ByteArrayResource(fileBytes), statement.getFileName(), contentType);
+        }
+        */
+
         if (statement.getFilePath() == null || statement.getFilePath().isBlank()) {
             throw new StatementNotFoundException("Document file path not recorded for statement ID: " + statementId);
         }
@@ -194,10 +332,6 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
         }
 
         Resource resource = new FileSystemResource(file);
-        String contentType = statement.getContentType() != null && !statement.getContentType().isBlank()
-                ? statement.getContentType()
-                : "application/pdf";
-
         return new StatementFileDownload(resource, statement.getFileName(), contentType);
     }
 
@@ -259,7 +393,6 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
         draftRepository.saveAll(draftsToSave);
         log.info("Updated {} indicator drafts for statement ID {}", draftsToSave.size(), statementId);
 
-        // Re-read items with drafts
         return itemRepository.findByFinancialStatementId(statementId).stream()
                 .map(statementMapper::toItemResponse)
                 .toList();
@@ -309,8 +442,14 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
 
         statement.setProcessingStatus(FinancialStatementStatus.DATA_CONFIRMED);
         FinancialStatement saved = statementRepository.save(statement);
-        log.info("Financial statement ID {} confirmed successfully by user {}", statementId, userId);
 
+        if (saved.getLoanApplication() != null && loanApplicationRepository != null) {
+            LoanApplication loanApp = saved.getLoanApplication();
+            loanApp.setWorkflowStatus(LoanWorkflowStatus.READY_FOR_PROPOSAL);
+            loanApplicationRepository.save(loanApp);
+        }
+
+        log.info("Financial statement ID {} confirmed successfully by user {}", statementId, userId);
         return statementMapper.toResponse(saved);
     }
 
@@ -345,14 +484,69 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
             String period,
             FinancialStatementStatus status,
             Pageable pageable) {
+        return getFinancialStatements(userId, null, false, fiscalYear, period, status, pageable);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PageResponse<FinancialStatementResponse> getFinancialStatements(
+            Long userId,
+            Long loanApplicationId,
+            Boolean includeDrafts,
+            Integer fiscalYear,
+            String period,
+            FinancialStatementStatus status,
+            Pageable pageable) {
+
+        Page<FinancialStatement> page;
+        boolean withDrafts = Boolean.TRUE.equals(includeDrafts);
+
+        if (loanApplicationRepository != null) {
+            LoanApplication resolvedLoan = null;
+            if (loanApplicationId != null) {
+                resolvedLoan = loanApplicationRepository.findByIdAndCreatedByIdAndDeletedFalse(loanApplicationId, userId)
+                        .orElseThrow(() -> new LoanApplicationNotFoundException(loanApplicationId));
+            } else {
+                resolvedLoan = loanApplicationRepository.findTopByCreatedByIdAndDeletedFalseOrderByUpdatedAtDesc(userId)
+                        .orElse(null);
+            }
+
+            if (resolvedLoan != null) {
+                page = statementRepository.findByLoanApplicationIdWithFilters(
+                        resolvedLoan.getId(), withDrafts, fiscalYear, period, status, pageable
+                );
+                return toPageResponse(page);
+            }
+
+            Optional<Company> companyOpt = companyRepository.findByUserIdAndDeletedFalse(userId);
+            if (companyOpt.isPresent()) {
+                page = statementRepository.findByCompanyIdWithFilters(
+                        companyOpt.get().getId(), fiscalYear, period, status, pageable
+                );
+                return toPageResponse(page);
+            }
+
+            return PageResponse.<FinancialStatementResponse>builder()
+                    .items(Collections.emptyList())
+                    .pageNumber(pageable.getPageNumber())
+                    .pageSize(pageable.getPageSize())
+                    .totalElements(0L)
+                    .totalPages(0)
+                    .isFirst(true)
+                    .isLast(true)
+                    .build();
+        }
 
         Company company = companyRepository.findByUserIdAndDeletedFalse(userId)
                 .orElseThrow(() -> new CompanyNotFoundException("No active company found for user ID: " + userId));
 
-        Page<FinancialStatement> page = statementRepository.findByCompanyIdWithFilters(
+        page = statementRepository.findByCompanyIdWithFilters(
                 company.getId(), fiscalYear, period, status, pageable
         );
+        return toPageResponse(page);
+    }
 
+    private PageResponse<FinancialStatementResponse> toPageResponse(Page<FinancialStatement> page) {
         List<FinancialStatementResponse> responses = page.getContent().stream()
                 .map(statementMapper::toResponse)
                 .toList();
@@ -369,6 +563,26 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
     }
 
     private FinancialStatement getOwnedStatement(Long userId, Long statementId) {
+        if (loanApplicationRepository != null) {
+            Optional<FinancialStatement> foundOpt = statementRepository.findByIdAndDeletedFalse(statementId);
+            if (foundOpt.isPresent()) {
+                FinancialStatement st = foundOpt.get();
+                if (st.getLoanApplication() != null && st.getLoanApplication().getCreatedBy() != null
+                        && st.getLoanApplication().getCreatedBy().getId().equals(userId)) {
+                    return st;
+                }
+                if (st.getUploadedBy() != null && st.getUploadedBy().getId().equals(userId)) {
+                    return st;
+                }
+                Optional<Company> companyOpt = companyRepository.findByUserIdAndDeletedFalse(userId);
+                if (companyOpt.isPresent() && st.getCompany() != null
+                        && st.getCompany().getId().equals(companyOpt.get().getId())) {
+                    return st;
+                }
+            }
+            throw new StatementNotFoundException("Financial statement not found with ID: " + statementId);
+        }
+
         Company company = companyRepository.findByUserIdAndDeletedFalse(userId)
                 .orElseThrow(() -> new CompanyNotFoundException("No active company found for user ID: " + userId));
 
@@ -407,14 +621,13 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
 
     private String sanitizeFilename(String filename) {
         if (filename == null) return "statement.pdf";
-        // Remove path traversal and illegal characters
         String clean = Paths.get(filename).getFileName().toString();
         clean = clean.replaceAll("[^a-zA-Z0-9._-]", "_");
         return clean.isEmpty() ? "statement.pdf" : clean;
     }
 
-    private String storeFileLocally(Long companyId, MultipartFile file, String sanitizedFilename) {
-        String uploadDir = "uploads" + File.separator + "statements" + File.separator + companyId;
+    private String storeFileLocally(Long folderId, byte[] fileBytes, String sanitizedFilename) {
+        String uploadDir = "uploads" + File.separator + "statements" + File.separator + folderId;
         File dir = new File(uploadDir);
         if (!dir.exists()) {
             dir.mkdirs();
@@ -424,7 +637,7 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
         Path targetPath = Paths.get(uploadDir, uniqueFileName);
 
         try {
-            Files.write(targetPath, file.getBytes());
+            Files.write(targetPath, fileBytes);
             return targetPath.toAbsolutePath().toString();
         } catch (IOException e) {
             throw new RuntimeException("Failed to store uploaded financial statement file locally: " + e.getMessage(), e);
@@ -437,17 +650,18 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
         FinancialStatement statement = getOwnedStatement(userId, statementId);
 
         if (Boolean.FALSE.equals(statement.getIsDraft())) {
-            // Official statement: SOFT DELETE to preserve audit and historical evaluation data
             log.info("Soft-deleting official financial statement ID {} for user ID {}", statementId, userId);
             statement.setDeleted(true);
             statement.setDeletedAt(LocalDateTime.now());
             statementRepository.save(statement);
-            log.info("Official financial statement ID {} marked as deleted successfully", statementId);
+            /*
+            if (supabaseStorageService != null && statement.getSupabaseStoragePath() != null) {
+                supabaseStorageService.deleteFileQuietly(statement.getSupabaseStoragePath());
+            }
+            */
         } else {
-            // Draft statement: HARD DELETE to completely clean up staging database records and physical file
             log.info("Hard-deleting draft financial statement session ID {} for user ID {}", statementId, userId);
             executeHardDelete(statement);
-            log.info("Draft financial statement session ID {} hard-deleted successfully", statementId);
         }
     }
 
@@ -460,9 +674,15 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
             throw new UnconfirmedStatementException("Báo cáo tài chính chưa được xác nhận số liệu kế toán trước khi lưu.");
         }
 
-        log.info("Finalizing financial statement ID {} for user ID {}. Transitioning isDraft from true to false.", statementId, userId);
         statement.setIsDraft(false);
         FinancialStatement saved = statementRepository.save(statement);
+
+        if (saved.getLoanApplication() != null && loanApplicationRepository != null) {
+            LoanApplication loanApp = saved.getLoanApplication();
+            loanApp.setWorkflowStatus(LoanWorkflowStatus.READY_FOR_PROPOSAL);
+            loanApplicationRepository.save(loanApp);
+        }
+
         return statementMapper.toResponse(saved);
     }
 
@@ -480,51 +700,48 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
     private void executeHardDelete(FinancialStatement statement) {
         Long statementId = statement.getId();
 
-        // 1. Delete AI Analysis
         List<AIAnalysis> aiAnalyses = aiAnalysisRepository.findByFinancialStatementId(statementId);
         if (!aiAnalyses.isEmpty()) {
             aiAnalysisRepository.deleteAll(aiAnalyses);
         }
 
-        // 2. Delete Assessments
         List<Assessment> assessments = assessmentRepository.findByFinancialStatementIdOrderByAssessmentVersionDesc(statementId);
         if (!assessments.isEmpty()) {
             assessmentRepository.deleteAll(assessments);
         }
 
-        // 3. Delete Risk Analyses
         List<RiskAnalysis> riskAnalyses = riskAnalysisRepository.findByFinancialStatementIdOrderByAnalysisVersionDesc(statementId);
         if (!riskAnalyses.isEmpty()) {
             riskAnalysisRepository.deleteAll(riskAnalyses);
         }
 
-        // 4. Delete Calculations
         List<FinancialCalculation> calculations = calculationRepository.findByFinancialStatementIdOrderByCalculationVersionDesc(statementId);
         if (!calculations.isEmpty()) {
             calculationRepository.deleteAll(calculations);
         }
 
-        // 5. Delete Validation Executions
         List<ValidationExecution> validations = validationExecutionRepository.findByFinancialStatementIdOrderByExecutedAtDesc(statementId);
         if (!validations.isEmpty()) {
             validationExecutionRepository.deleteAll(validations);
         }
 
-        // 6. Delete physical document file on disk if exists
+        /*
+        if (supabaseStorageService != null && statement.getSupabaseStoragePath() != null) {
+            supabaseStorageService.deleteFileQuietly(statement.getSupabaseStoragePath());
+        }
+        */
+
         if (statement.getFilePath() != null && !statement.getFilePath().isBlank()) {
             try {
                 File file = new File(statement.getFilePath());
                 if (file.exists() && file.isFile()) {
-                    boolean deleted = file.delete();
-                    log.info("Deleted physical file for statement ID {}: {}", statementId, deleted);
+                    file.delete();
                 }
             } catch (Exception e) {
                 log.warn("Failed to delete physical file on disk for statement ID {}: {}", statementId, e.getMessage());
             }
         }
 
-        // 7. Delete Statement (cascades to items and item drafts)
         statementRepository.delete(statement);
     }
 }
-

@@ -12,13 +12,17 @@ export const statementService = {
     file: File,
     period: string = "current",
     enableAi: boolean = true,
-    storeImages: boolean = true
+    storeImages: boolean = false,
+    loanApplicationId?: number | null
   ): Promise<StatementUploadResponse> => {
     const formData = new FormData();
     formData.append("file", file);
     formData.append("period", period);
     formData.append("enableAi", String(enableAi));
     formData.append("storeImages", String(storeImages));
+    if (loanApplicationId) {
+      formData.append("loanApplicationId", String(loanApplicationId));
+    }
 
     const response = await apiClient.post<ApiResponse<StatementUploadResponse>>(
       "/api/financial-statements/upload",
@@ -103,12 +107,21 @@ export const statementService = {
 
   listStatements: async (
     page: number = 0,
-    size: number = 10
+    size: number = 10,
+    loanApplicationId?: number | null,
+    includeDrafts: boolean = false
   ): Promise<PageResponse<FinancialStatement>> => {
+    const params: Record<string, string | number | boolean> = { page, size };
+    if (loanApplicationId) {
+      params.loanApplicationId = loanApplicationId;
+    }
+    if (includeDrafts) {
+      params.includeDrafts = true;
+    }
     const response = await apiClient.get<
       ApiResponse<PageResponse<FinancialStatement>>
     >("/api/financial-statements", {
-      params: { page, size },
+      params,
     });
     return (
       response.data.data || {
@@ -138,7 +151,7 @@ export const statementService = {
   },
 };
 
-// Analysis Pipeline Services for Steps 4, 5, 6, 7
+// Analysis Pipeline Services used by the results step.
 export const pipelineService = {
   triggerValidation: async (statementId: number) => {
     const res = await apiClient.post(
@@ -176,14 +189,14 @@ export const pipelineService = {
   },
 
   generateAIByStatement: async (statementId: number) => {
-    const res = await apiClient.post<ApiResponse<any>>(
+    const res = await apiClient.post<ApiResponse<unknown>>(
       `/api/ai-analyses/statements/${statementId}/generate`
     );
     return res.data;
   },
 
   updateAIFinalCommentByStatement: async (statementId: number, finalComment: string) => {
-    const res = await apiClient.put<ApiResponse<any>>(
+    const res = await apiClient.put<ApiResponse<unknown>>(
       `/api/ai-analyses/statements/${statementId}/final-comment`,
       { finalComment }
     );

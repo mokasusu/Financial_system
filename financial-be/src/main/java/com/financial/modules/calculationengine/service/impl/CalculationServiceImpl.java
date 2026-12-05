@@ -162,6 +162,18 @@ public class CalculationServiceImpl implements CalculationService {
     }
 
     private FinancialStatement getOwnedStatement(Long userId, Long statementId) {
+        java.util.Optional<FinancialStatement> directOpt = statementRepository.findByIdAndDeletedFalse(statementId);
+        if (directOpt.isPresent()) {
+            FinancialStatement st = directOpt.get();
+            if (st.getLoanApplication() != null && st.getLoanApplication().getCreatedBy() != null
+                    && st.getLoanApplication().getCreatedBy().getId().equals(userId)) {
+                return st;
+            }
+            if (st.getUploadedBy() != null && st.getUploadedBy().getId().equals(userId)) {
+                return st;
+            }
+        }
+
         Company company = companyRepository.findByUserIdAndDeletedFalse(userId)
                 .orElseThrow(() -> new StatementNotFoundException("User does not have an associated company"));
 

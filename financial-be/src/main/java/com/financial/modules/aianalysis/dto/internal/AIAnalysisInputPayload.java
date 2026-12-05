@@ -17,6 +17,7 @@ import java.util.List;
 public class AIAnalysisInputPayload {
 
     private CompanyInfo company;
+    private LoanRequestInfo loanRequest;
     private List<RatioInfo> financialRatios;
     private AssessmentInfo assessment;
     private ValidationInfo validation;
@@ -28,10 +29,26 @@ public class AIAnalysisInputPayload {
     @AllArgsConstructor
     public static class CompanyInfo {
         private String companyName;
+        private String taxCode;
+        private String industryGroup;
         private String industry;
         private String accountingStandard;
         private String period;
         private String currencyUnit;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class LoanRequestInfo {
+        private String applicationCode;
+        private String loanPurpose;
+        private String requestedAmountText;
+        private String loanTermText;
+        private String borrowingMethod;
+        private String repaymentMethod;
+        private String collateralInfo;
     }
 
     @Data
@@ -45,6 +62,10 @@ public class AIAnalysisInputPayload {
         private String unit;
         private String calculationStatus;
         private String evaluationStatus;
+        private String industryBandStatus;
+        private BigDecimal safeThreshold;
+        private BigDecimal warningThreshold;
+        private BigDecimal industryBenchmark;
         private String missingDataExplanation;
     }
 
@@ -108,4 +129,3 @@ public class AIAnalysisInputPayload {
         private String existingRecommendation;
     }
 }
-

@@ -11,8 +11,11 @@ export type StatementStatus =
 
 export interface FinancialStatement {
   id: number;
-  companyId: number;
+  loanApplicationId?: number;
+  loanApplicationCode?: string;
+  companyId?: number;
   companyName?: string;
+  supabaseFileUrl?: string;
   fileName?: string;
   originalFileName?: string;
   fileUrl?: string;
@@ -26,7 +29,7 @@ export interface FinancialStatement {
   previousPeriodLabel?: string;
   unit?: string;
   status?: StatementStatus;
-  processingStatus?: string;
+  processingStatus?: StatementStatus;
   statusDisplayName?: string;
   errorMessage?: string;
   isDraft?: boolean;

@@ -194,6 +194,33 @@ class DashboardControllerTest {
     }
 
     @Test
+    @DisplayName("GET /api/dashboard/financial-growth returns raw current report amounts")
+    void testGetFinancialGrowth_Success() throws Exception {
+        when(dashboardService.getFinancialGrowth(1L, 55L))
+                .thenReturn(List.of(DashboardFinancialGrowthPointDTO.builder()
+                        .periodKey("FY2024")
+                        .periodLabel("FY2024")
+                        .periodKind("annual")
+                        .netRevenue(new BigDecimal("125000000000"))
+                        .netProfit(new BigDecimal("25000000000"))
+                        .totalAssets(new BigDecimal("1000000000000"))
+                        .totalLiabilities(new BigDecimal("400000000000"))
+                        .build()));
+
+        mockMvc.perform(get("/api/dashboard/financial-growth")
+                        .param("loanApplicationId", "55")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data[0].periodKey").value("FY2024"))
+                .andExpect(jsonPath("$.data[0].periodKind").value("annual"))
+                .andExpect(jsonPath("$.data[0].netRevenue").value(125000000000L))
+                .andExpect(jsonPath("$.data[0].netProfit").value(25000000000L))
+                .andExpect(jsonPath("$.data[0].totalAssets").value(1000000000000L))
+                .andExpect(jsonPath("$.data[0].totalLiabilities").value(400000000000L));
+    }
+
+    @Test
     @DisplayName("GET /api/dashboard/validation returns 200 OK with validation summary and rules")
     void testGetValidationOverview_Success() throws Exception {
         DashboardValidationResponse validation = DashboardValidationResponse.builder()

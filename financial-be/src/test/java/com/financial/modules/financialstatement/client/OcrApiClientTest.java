@@ -157,4 +157,22 @@ class OcrApiClientTest {
                     assertThat(apiEx.getErrorCode()).isEqualTo("OCR_INVALID_RESPONSE");
                 });
     }
+
+    @Test
+    @DisplayName("Should parse nested error code and message when OCR returns success=false")
+    void analyzeStatement_SuccessFalseNestedError_ThrowsOcrApiException() {
+        setupWebClientChain();
+        String errorJson = "{\"success\": false, \"error\": {\"code\": \"ANALYSIS_FAILED\", \"message\": \"Không nhận diện được các chỉ tiêu\"}}";
+        when(responseSpec.bodyToMono(String.class)).thenReturn(Mono.just(errorJson));
+
+        assertThatThrownBy(() -> ocrApiClient.analyzeFinancialStatement(
+                "dummy content".getBytes(), "report.pdf", "current", false, false
+        ))
+                .isInstanceOf(OcrApiException.class)
+                .hasMessage("Không nhận diện được các chỉ tiêu")
+                .satisfies(ex -> {
+                    OcrApiException apiEx = (OcrApiException) ex;
+                    assertThat(apiEx.getErrorCode()).isEqualTo("ANALYSIS_FAILED");
+                });
+    }
 }

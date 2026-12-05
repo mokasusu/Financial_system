@@ -4,15 +4,15 @@ import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Loader2, AlertCircle } from "lucide-react";
 import { authService } from "@/features/auth/services";
-import { companyService } from "@/features/company/services";
+import { loanApplicationService } from "@/features/loan-applications/services";
 import { useAuthStore } from "@/stores/auth-store";
-import { useCompanyStore } from "@/stores/company-store";
+import { useLoanApplicationStore } from "@/stores/loan-application-store";
 
 function OAuth2CallbackContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const setAuth = useAuthStore((state) => state.setAuth);
-  const setCurrentCompany = useCompanyStore((state) => state.setCurrentCompany);
+  const setLoanApplications = useLoanApplicationStore((state) => state.setLoanApplications);
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -56,18 +56,16 @@ function OAuth2CallbackContent() {
           user,
         });
 
-        // Kiểm tra hồ sơ công ty để điều hướng thông minh
         try {
-          const company = await companyService.getMyCompany();
-          setCurrentCompany(company);
-          router.replace("/dashboard");
-        } catch (companyErr: unknown) {
-          const status = (companyErr as { status?: number })?.status;
-          if (status === 404) {
-            router.replace("/onboarding");
-          } else {
+          const page = await loanApplicationService.list({ page: 0, size: 50 });
+          setLoanApplications(page.items);
+          if (page.items.length > 0) {
             router.replace("/dashboard");
+          } else {
+            router.replace("/loan-applications?new=1");
           }
+        } catch {
+          router.replace("/loan-applications");
         }
       } catch (err: unknown) {
         const message =
@@ -78,7 +76,7 @@ function OAuth2CallbackContent() {
     };
 
     handleCallback();
-  }, [searchParams, router, setAuth, setCurrentCompany]);
+  }, [searchParams, router, setAuth, setLoanApplications]);
 
   if (errorMessage) {
     return (

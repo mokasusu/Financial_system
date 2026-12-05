@@ -4,62 +4,61 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { useCompanyStore } from "@/stores/company-store";
+import { useLoanApplicationStore } from "@/stores/loan-application-store";
 import { useStatementStore } from "@/stores/statement-store";
 import { dashboardService } from "@/features/dashboard/services";
 import { statementService } from "@/features/statements/services";
 import { GlobalContextHeader } from "@/features/dashboard/components/global-context-header";
 import { CoreKpiScoreboard } from "@/features/dashboard/components/core-kpi-scoreboard";
+import { FinancialGrowthChart } from "@/features/dashboard/components/financial-growth-chart";
 import { VisualAnalytics } from "@/features/dashboard/components/visual-analytics";
-import { RiskHeatmapAndValidation } from "@/features/dashboard/components/risk-heatmap-and-validation";
+import { FinancialRatioMatrix } from "@/features/dashboard/components/financial-ratio-matrix";
 import { AiExecutiveCommentary } from "@/features/dashboard/components/ai-executive-commentary";
 import { ActionBar } from "@/features/dashboard/components/action-bar";
+import { FinancialStatementOverview } from "@/features/dashboard/components/financial-statement-overview";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
-  FileUp,
+  Building2,
   UploadCloud,
   FileText,
   Loader2,
   AlertCircle,
-  Eye,
-  CheckCircle2,
   ArrowRight,
+  Plus,
 } from "lucide-react";
 import type { DashboardContext } from "@/features/dashboard/types";
 
 export default function DashboardPage() {
   const router = useRouter();
-  const currentCompany = useCompanyStore((state) => state.currentCompany);
+  const activeLoan = useLoanApplicationStore((state) => state.activeLoanApplication);
+  const activeLoanId = useLoanApplicationStore((state) => state.activeLoanApplicationId);
 
   const statements = useStatementStore((state) => state.statements);
   const activeStatementId = useStatementStore((state) => state.activeStatementId);
   const activeStatement = useStatementStore((state) => state.activeStatement);
+  const setActiveStatementId = useStatementStore(
+    (state) => state.setActiveStatementId
+  );
 
-  const [isMultiYear, setIsMultiYear] = useState(false);
+  const [isMultiYear, setIsMultiYear] = useState(true);
 
-  // Upload state for Zero-data state
+  // Upload state for Zero-statement state
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  // Fetch Dashboard Overview for the active statement
-  const {
-    data: overview,
-    isLoading,
-    isError,
-    error,
-    refetch,
-  } = useQuery({
-    queryKey: ["dashboard-overview", activeStatementId, currentCompany?.id],
+  const { data: overview, isLoading } = useQuery({
+    queryKey: ["dashboard-overview", activeLoanId, activeStatementId],
     queryFn: () =>
       dashboardService.getOverview(
         undefined,
-        activeStatementId || undefined
+        activeStatementId || undefined,
+        activeLoanId || undefined
       ),
-    enabled: Boolean(currentCompany?.id),
-    staleTime: 60 * 1000,
+    enabled: Boolean(activeLoanId),
+    staleTime: 30 * 1000,
     refetchInterval: (query) => {
       const aiStatus = query.state.data?.aiCommentary?.aiGenerationStatus;
       return aiStatus === "PROCESSING" || aiStatus === "PENDING" ? 3000 : false;
@@ -70,8 +69,8 @@ export default function DashboardPage() {
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
-      if (file.size > 50 * 1024 * 1024) {
-        setUploadError("Dung lượng file vượt quá 50MB.");
+      if (file.size > 25 * 1024 * 1024) {
+        setUploadError("Dung lượng file vượt quá 25MB.");
         return;
       }
       setUploadFile(file);
@@ -81,7 +80,7 @@ export default function DashboardPage() {
 
   const handleDirectUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uploadFile) {
+    if (!uploadFile || !activeLoanId) {
       setUploadError("Vui lòng chọn tệp Báo cáo Tài chính dạng PDF hoặc hình ảnh scan.");
       return;
     }
@@ -90,20 +89,54 @@ export default function DashboardPage() {
       setIsUploading(true);
       setUploadError(null);
 
-      const res = await statementService.upload(uploadFile, "current", true, true);
-      // Route directly to Step 2 (OCR Processing)
+      const res = await statementService.upload(
+        uploadFile,
+        "current",
+        true,
+        false,
+        activeLoanId
+      );
       router.push(`/statements/${res.id}/analysis?step=2`);
     } catch (err: unknown) {
       const message =
         (err as { message?: string })?.message ||
-        "Tải lên tệp BCTC thất bại. Vui lòng kiểm tra định dạng file.";
+        "Tải lên tệp BCTC thất bại. Vui lòng kiểm tra định dạng hoặc dung lượng file.";
       setUploadError(message);
     } finally {
       setIsUploading(false);
     }
   };
 
-  // 1. Loading Skeleton matching exact 6-block layout
+  // 1. Zero Loan Application State
+  if (!activeLoanId) {
+    return (
+      <div className="max-w-3xl mx-auto py-12">
+        <Card className="bg-white border border-slate-200 shadow-xs text-center overflow-hidden">
+          <div className="bg-[#006c49] text-white p-6 space-y-2">
+            <div className="h-12 w-12 rounded-2xl bg-white/15 flex items-center justify-center mx-auto">
+              <Building2 className="h-6 w-6" />
+            </div>
+            <h1 className="text-xl font-bold tracking-tight">
+              Chào mừng đến với Hệ thống Thẩm định Tín dụng Doanh nghiệp
+            </h1>
+            <p className="text-xs text-emerald-100 max-w-lg mx-auto">
+              Hãy khởi tạo Hồ sơ Yêu cầu Vay vốn đầu tiên, chọn Nhóm ngành kinh doanh để hệ thống tự động áp dụng bộ ngưỡng 14 chỉ số tài chính tương ứng.
+            </p>
+          </div>
+          <CardContent className="p-8 space-y-4">
+            <Link href="/loan-applications?new=1">
+              <Button className="bg-[#006c49] hover:bg-[#00563a] text-white font-bold text-xs h-10 px-6 gap-1.5">
+                <Plus className="h-4 w-4" />
+                Khởi tạo Hồ sơ Yêu cầu Vay vốn
+              </Button>
+            </Link>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  // 2. Loading Skeleton
   if (isLoading) {
     return (
       <div className="space-y-4 max-w-7xl mx-auto">
@@ -119,12 +152,11 @@ export default function DashboardPage() {
           <Skeleton className="h-72 rounded-xl bg-slate-200" />
         </div>
         <Skeleton className="h-60 w-full rounded-xl bg-slate-200" />
-        <Skeleton className="h-32 w-full rounded-xl bg-slate-200" />
       </div>
     );
   }
 
-  // 2. Zero-data Empty State when user has NO statements uploaded yet
+  // 3. Zero Statement State within selected Loan Application
   const hasStatement =
     statements.length > 0 ||
     Boolean(overview?.context?.financialStatementId) ||
@@ -134,13 +166,10 @@ export default function DashboardPage() {
     return (
       <div className="max-w-4xl mx-auto py-8 space-y-6">
         <Card className="bg-white border border-slate-200 shadow-sm overflow-hidden">
-          <div className="bg-[#006c49] text-white p-6 text-center space-y-2">
-            <h1 className="text-xl font-bold tracking-tight">
-              {currentCompany?.companyName || "DOANH NGHIỆP CỦA BẠN"}
-            </h1>
-            <p className="text-xs text-emerald-100 max-w-xl mx-auto">
-              Chưa có phiên báo cáo tài chính nào được tải lên và phân tích. Hãy tải lên tệp BCTC đầu tiên để tự động bóc tách OCR, thẩm định 14 chỉ số và nhận đánh giá chuyên sâu từ AI.
-            </p>
+          <div className="bg-[#006c49] text-white p-5 text-center space-y-1.5">
+            <h2 className="text-base sm:text-lg font-bold tracking-tight">
+              Tải lên Báo cáo Tài chính đầu tiên cho hồ sơ này
+            </h2>
           </div>
 
           <CardContent className="p-8 space-y-6">
@@ -152,7 +181,6 @@ export default function DashboardPage() {
             )}
 
             <form onSubmit={handleDirectUpload} className="space-y-6">
-              {/* Drag & Drop Area */}
               <div className="border-2 border-dashed border-slate-300 hover:border-[#006c49] rounded-2xl p-10 text-center transition-colors bg-slate-50/60">
                 <input
                   type="file"
@@ -184,10 +212,12 @@ export default function DashboardPage() {
                     <div className="space-y-1">
                       <p className="text-sm font-semibold text-slate-800">
                         Kéo thả file BCTC vào đây hoặc{" "}
-                        <span className="text-[#006c49] underline underline-offset-2">chọn từ máy tính</span>
+                        <span className="text-[#006c49] underline underline-offset-2">
+                          chọn từ máy tính
+                        </span>
                       </p>
                       <p className="text-xs text-slate-400">
-                        Hỗ trợ tệp PDF hoặc ảnh scan (PNG, JPG, TIFF) dung lượng tối đa 50MB
+                        PDF, PNG, JPG, TIFF tối đa 25MB
                       </p>
                     </div>
                   )}
@@ -203,11 +233,11 @@ export default function DashboardPage() {
                   {isUploading ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                      Đang tải lên & gửi xử lý OCR...
+                      Đang lưu Supabase &amp; gửi OCR...
                     </>
                   ) : (
                     <>
-                      Tải lên & Khởi động Phân tích OCR
+                      Tải lên &amp; Khởi động Phân tích OCR
                       <ArrowRight className="h-4 w-4 ml-2" />
                     </>
                   )}
@@ -220,76 +250,84 @@ export default function DashboardPage() {
     );
   }
 
-  // 3. Normal Dashboard View (With selected statement)
   const contextData: DashboardContext = {
-    companyId: overview?.context?.companyId || currentCompany?.id || 1,
+    loanApplicationId: overview?.context?.loanApplicationId || activeLoan?.id,
+    loanApplicationCode: overview?.context?.loanApplicationCode || activeLoan?.applicationCode,
+    industryGroupId: overview?.context?.industryGroupId || activeLoan?.industryGroupId,
+    industryGroupCode: overview?.context?.industryGroupCode || activeLoan?.industryGroupCode,
+    industryGroupName: overview?.context?.industryGroupName || activeLoan?.industryGroupName,
     companyName:
-      overview?.context?.companyName ||
-      currentCompany?.companyName ||
-      "Doanh nghiệp",
-    taxCode: overview?.context?.taxCode || currentCompany?.taxCode || "—",
+      overview?.context?.companyName || activeLoan?.companyName || "Doanh nghiệp",
+    taxCode: overview?.context?.taxCode || activeLoan?.taxCode || "Chưa có dữ liệu",
     accountingStandard:
       overview?.context?.accountingStandard ||
       activeStatement?.accountingStandard ||
       "TT 200/2014/TT-BTC",
     selectedPeriod:
       overview?.context?.selectedPeriod ||
-      (activeStatement?.asOfDate ? String(activeStatement.asOfDate) : null) ||
+      activeStatement?.currentPeriodLabel ||
       (activeStatement?.fiscalYear ? `Năm ${activeStatement.fiscalYear}` : null) ||
-      "31/12/2025",
+      activeStatement?.period ||
+      "Hiện hành",
     currencyUnit: overview?.context?.currencyUnit || activeStatement?.unit || "VND",
-    hasCompany: overview?.context?.hasCompany ?? Boolean(currentCompany),
+    hasCompany: true,
     hasFinancialStatement: true,
     dataStatus: overview?.context?.dataStatus || "READY",
     financialStatementId:
       overview?.context?.financialStatementId || activeStatementId || undefined,
-    fileName:
-      activeStatement?.fileName ||
-      `BCTC_${currentCompany?.taxCode || "DoanhNghiep"}_${overview?.context?.selectedPeriod || "2025"}.pdf`,
+    fileName: overview?.context?.fileName || activeStatement?.fileName,
   };
 
-  const overallScoreNum = overview?.overallScore !== null && overview?.overallScore !== undefined
-    ? Number(overview.overallScore)
-    : undefined;
-  const healthClassText = overview?.healthClassificationDisplayName || overview?.healthClassification || "CHƯA ĐÁNH GIÁ";
-
   return (
-    <div className="space-y-4 max-w-7xl mx-auto pb-10">
-      {/* Khối 1: Header Ngữ cảnh Toàn cục */}
-      <GlobalContextHeader
-        context={contextData}
-        overallScore={overallScoreNum}
-        healthClassification={healthClassText}
-        isMultiYear={isMultiYear}
-        onToggleMultiYear={() => setIsMultiYear(!isMultiYear)}
+    <div className="mx-auto max-w-7xl space-y-4 pb-10">
+      <div className="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-10">
+        <section className="min-w-0 xl:col-span-4" aria-label="Thông tin hồ sơ">
+          <GlobalContextHeader context={contextData} />
+        </section>
+
+        <div className="min-w-0 xl:col-span-6 xl:min-h-0">
+          <FinancialStatementOverview
+            statements={statements}
+            activeStatementId={activeStatementId}
+            isMultiYear={isMultiYear}
+            onModeChange={setIsMultiYear}
+            onSelectStatement={setActiveStatementId}
+          />
+        </div>
+      </div>
+
+      <CoreKpiScoreboard
+        kpis={overview?.coreKpis || []}
+        periodLabel={contextData.selectedPeriod}
+        capitalStructure={overview?.visualAnalytics?.capitalStructure}
       />
 
-      {/* Khối 2: 4 Thẻ Core KPI Sống còn */}
-      <CoreKpiScoreboard kpis={overview?.coreKpis || []} />
+      <div
+        className={`grid grid-cols-1 items-stretch gap-4 ${
+          isMultiYear ? "lg:grid-cols-2" : ""
+        }`}
+      >
+        {isMultiYear && (
+          <FinancialGrowthChart
+            loanApplicationId={contextData.loanApplicationId}
+          />
+        )}
+        <VisualAnalytics
+          data={overview?.visualAnalytics || { ratioComparisons: [] }}
+          companyShortName={activeLoan?.companyName || "Doanh nghiệp"}
+        />
+      </div>
 
-      {/* Khối 3: Phân tích Đồ họa Trực quan (Cột Đôi 8 Tỷ số & Donut Cơ cấu Vốn) */}
-      <VisualAnalytics
-        data={overview?.visualAnalytics || { ratioComparisons: [] }}
-        companyShortName={currentCompany?.shortName || currentCompany?.companyName || "Doanh nghiệp"}
-      />
-
-      {/* Khối 3C & 4: Ma trận Rủi ro 14 Tỷ số (với Tên chỉ số dưới số liệu) & Kiểm định 7 Đẳng thức TT200 */}
-      <RiskHeatmapAndValidation
-        validation={overview?.validation}
+      <FinancialRatioMatrix
         financialRatios={overview?.financialRatios}
       />
 
-      {/* Khối 5: Nhận định Chuyên sâu từ AI */}
       <AiExecutiveCommentary
         commentary={overview?.aiCommentary}
         statementId={contextData.financialStatementId}
       />
 
-      {/* Khối 6: Thanh Tác vụ Xuất Báo cáo */}
-      <ActionBar
-        overview={overview}
-        statementId={contextData.financialStatementId}
-      />
+      <ActionBar overview={overview} statementId={contextData.financialStatementId} />
     </div>
   );
 }

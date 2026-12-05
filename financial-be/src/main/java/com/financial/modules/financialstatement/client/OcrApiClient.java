@@ -79,15 +79,7 @@ public class OcrApiClient {
         };
 
         builder.part("file", fileResource).filename(fileName);
-
-        if (period != null && !period.isBlank()) {
-            builder.part("period", period);
-        } else {
-            builder.part("period", "current");
-        }
-
-        builder.part("enable_ai", enableAi != null ? enableAi.toString() : "true");
-        builder.part("store_images", storeImages != null ? storeImages.toString() : "true");
+        builder.part("store_images", storeImages != null ? storeImages.toString() : "false");
 
         Duration timeout = ocrProperties.getResponseTimeout() != null
                 ? ocrProperties.getResponseTimeout()
@@ -109,7 +101,11 @@ public class OcrApiClient {
                         }
                         return clientResponse.bodyToMono(String.class)
                                 .defaultIfEmpty("OCR client error")
-                                .flatMap(msg -> Mono.error(new OcrApiException("OCR_ANALYSIS_FAILED", "OCR analysis rejected: " + msg, code)));
+                                .flatMap(msg -> Mono.error(new OcrApiException(
+                                        extractOcrErrorCode(msg, "OCR_ANALYSIS_FAILED"),
+                                        "OCR analysis rejected: " + extractOcrErrorMessage(msg),
+                                        code
+                                )));
                     })
                     .onStatus(HttpStatusCode::is5xxServerError, serverResponse -> {
                         int code = serverResponse.statusCode().value();
@@ -118,7 +114,11 @@ public class OcrApiClient {
                         }
                         return serverResponse.bodyToMono(String.class)
                                 .defaultIfEmpty("OCR server error")
-                                .flatMap(msg -> Mono.error(new OcrApiException("OCR_ANALYSIS_FAILED", "OCR server failed: " + msg, code)));
+                                .flatMap(msg -> Mono.error(new OcrApiException(
+                                        extractOcrErrorCode(msg, "OCR_ANALYSIS_FAILED"),
+                                        "OCR server failed: " + extractOcrErrorMessage(msg),
+                                        code
+                                )));
                     })
                     .bodyToMono(String.class)
                     .timeout(timeout)
@@ -132,8 +132,9 @@ public class OcrApiClient {
             try {
                 JsonNode jsonNode = objectMapper.readTree(responseBody);
                 if (jsonNode.has("success") && !jsonNode.get("success").asBoolean(true)) {
-                    String err = jsonNode.has("message") ? jsonNode.get("message").asText() : "OCR processing failed";
-                    throw new OcrApiException("OCR_ANALYSIS_FAILED", err);
+                    String errCode = extractOcrErrorCodeFromNode(jsonNode, "OCR_ANALYSIS_FAILED");
+                    String errMsg = extractOcrErrorMessageFromNode(jsonNode, "OCR processing failed");
+                    throw new OcrApiException(errCode, errMsg);
                 }
             } catch (IOException e) {
                 throw new OcrApiException("OCR_INVALID_RESPONSE", "Invalid JSON received from OCR service: " + e.getMessage(), e);
@@ -167,10 +168,67 @@ public class OcrApiClient {
             if (code == 503) {
                 return new OcrApiException("OCR_SERVER_BUSY", "OCR server is busy or unavailable.", 503);
             }
-            return new OcrApiException("OCR_ANALYSIS_FAILED", "OCR API failed: " + responseEx.getResponseBodyAsString(), code);
+            return new OcrApiException(
+                    extractOcrErrorCode(responseEx.getResponseBodyAsString(), "OCR_ANALYSIS_FAILED"),
+                    "OCR API failed: " + extractOcrErrorMessage(responseEx.getResponseBodyAsString()),
+                    code
+            );
         }
 
         return new OcrApiException("OCR_ANALYSIS_FAILED", "Error communicating with OCR service: " + ex.getMessage(), ex);
+    }
+
+    private String extractOcrErrorCode(String rawBody, String fallback) {
+        if (rawBody == null || rawBody.isBlank()) return fallback;
+        try {
+            JsonNode node = objectMapper.readTree(rawBody);
+            return extractOcrErrorCodeFromNode(node, fallback);
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+
+    private String extractOcrErrorMessage(String rawBody) {
+        if (rawBody == null || rawBody.isBlank()) return "OCR request failed";
+        try {
+            JsonNode node = objectMapper.readTree(rawBody);
+            return extractOcrErrorMessageFromNode(node, rawBody);
+        } catch (Exception ignored) {
+            return rawBody;
+        }
+    }
+
+    private String extractOcrErrorCodeFromNode(JsonNode node, String fallback) {
+        if (node == null) return fallback;
+        JsonNode errNode = node.get("error");
+        if (errNode != null && errNode.isObject() && errNode.hasNonNull("code")) {
+            String code = errNode.get("code").asText().trim();
+            if (!code.isEmpty()) return code;
+        }
+        if (node.hasNonNull("errorCode")) {
+            String code = node.get("errorCode").asText().trim();
+            if (!code.isEmpty()) return code;
+        }
+        return fallback;
+    }
+
+    private String extractOcrErrorMessageFromNode(JsonNode node, String fallback) {
+        if (node == null) return fallback;
+        JsonNode errNode = node.get("error");
+        if (errNode != null) {
+            if (errNode.isObject() && errNode.hasNonNull("message")) {
+                String msg = errNode.get("message").asText().trim();
+                if (!msg.isEmpty()) return msg;
+            } else if (errNode.isTextual()) {
+                String msg = errNode.asText().trim();
+                if (!msg.isEmpty()) return msg;
+            }
+        }
+        if (node.hasNonNull("message")) {
+            String msg = node.get("message").asText().trim();
+            if (!msg.isEmpty()) return msg;
+        }
+        return fallback;
     }
 
     private boolean isTimeout(Throwable throwable) {

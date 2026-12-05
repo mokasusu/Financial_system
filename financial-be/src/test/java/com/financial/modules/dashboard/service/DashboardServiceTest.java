@@ -1,6 +1,7 @@
 package com.financial.modules.dashboard.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.financial.common.exception.LoanApplicationNotFoundException;
 import com.financial.common.exception.StatementNotFoundException;
 import com.financial.modules.aianalysis.entity.AIAnalysis;
 import com.financial.modules.aianalysis.enums.AIAnalysisStatus;
@@ -27,6 +28,8 @@ import com.financial.modules.financialstatement.entity.FinancialStatementItem;
 import com.financial.modules.financialstatement.enums.FinancialStatementStatus;
 import com.financial.modules.financialstatement.enums.FinancialStatementType;
 import com.financial.modules.financialstatement.repository.FinancialStatementRepository;
+import com.financial.modules.loanapplication.entity.LoanApplication;
+import com.financial.modules.loanapplication.repository.LoanApplicationRepository;
 import com.financial.modules.riskanalysis.entity.IdentifiedRisk;
 import com.financial.modules.riskanalysis.entity.RiskAnalysis;
 import com.financial.modules.riskanalysis.enums.RiskAnalysisStatus;
@@ -61,6 +64,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class DashboardServiceTest {
@@ -581,6 +586,234 @@ class DashboardServiceTest {
         assertThat(trends.getTrendData()).hasSize(2);
         assertThat(trends.getTrendData().get(0).getValue()).isEqualByComparingTo("1.7000");
         assertThat(trends.getTrendData().get(1).getValue()).isEqualByComparingTo("1.8500");
+    }
+
+    @Test
+    @DisplayName("Financial growth returns each confirmed report's current amounts without using previous values")
+    void testFinancialGrowth_UsesCurrentReportAmounts() {
+        LoanApplication loanApplication = LoanApplication.builder().id(55L).build();
+        LoanApplicationRepository loanApplicationRepository = mock(LoanApplicationRepository.class);
+        when(loanApplicationRepository.findByIdAndCreatedByIdAndDeletedFalse(55L, 1L))
+                .thenReturn(Optional.of(loanApplication));
+
+        FinancialStatement statement = FinancialStatement.builder()
+                .id(20L)
+                .loanApplication(loanApplication)
+                .period("2024")
+                .fiscalYear(2024)
+                .currentPeriodLabel("FY2024")
+                .processingStatus(FinancialStatementStatus.DATA_CONFIRMED)
+                .isDraft(false)
+                .deleted(false)
+                .items(List.of(
+                        FinancialStatementItem.builder().key("NET_REVENUE").code("10")
+                                .statementType(FinancialStatementType.INCOME_STATEMENT)
+                                .currentValue(new BigDecimal("100")).previousValue(new BigDecimal("999"))
+                                .build(),
+                        FinancialStatementItem.builder().key("NET_PROFIT").code("60")
+                                .statementType(FinancialStatementType.INCOME_STATEMENT)
+                                .currentValue(new BigDecimal("25")).previousValue(new BigDecimal("888"))
+                                .build(),
+                        FinancialStatementItem.builder().key("TOTAL_ASSETS").code("280")
+                                .statementType(FinancialStatementType.BALANCE_SHEET)
+                                .currentValue(new BigDecimal("1000")).previousValue(new BigDecimal("777"))
+                                .build(),
+                        FinancialStatementItem.builder().key("TOTAL_LIABILITIES").code("300")
+                                .statementType(FinancialStatementType.BALANCE_SHEET)
+                                .currentValue(new BigDecimal("400")).previousValue(new BigDecimal("666"))
+                                .build()
+                ))
+                .build();
+        when(statementRepository.findConfirmedByLoanApplicationIdAndProcessingStatus(
+                55L, FinancialStatementStatus.DATA_CONFIRMED))
+                .thenReturn(List.of(statement));
+
+        DashboardServiceImpl service = createGrowthService(loanApplicationRepository);
+
+        List<DashboardFinancialGrowthPointDTO> points = service.getFinancialGrowth(1L, 55L);
+
+        assertThat(points).singleElement().satisfies(point -> {
+            assertThat(point.getPeriodKey()).isEqualTo("FY2024");
+            assertThat(point.getPeriodLabel()).isEqualTo("FY2024");
+            assertThat(point.getPeriodKind()).isEqualTo("annual");
+            assertThat(point.getNetRevenue()).isEqualByComparingTo("100");
+            assertThat(point.getNetProfit()).isEqualByComparingTo("25");
+            assertThat(point.getTotalAssets()).isEqualByComparingTo("1000");
+            assertThat(point.getTotalLiabilities()).isEqualByComparingTo("400");
+        });
+    }
+
+    @Test
+    @DisplayName("Financial growth keeps the most recently updated report for each period")
+    void testFinancialGrowth_DeduplicatesPeriodsUsingLatestUpdate() {
+        LoanApplication loanApplication = LoanApplication.builder().id(56L).build();
+        LoanApplicationRepository loanApplicationRepository = mock(LoanApplicationRepository.class);
+        when(loanApplicationRepository.findByIdAndCreatedByIdAndDeletedFalse(56L, 1L))
+                .thenReturn(Optional.of(loanApplication));
+
+        FinancialStatement older2024 = growthStatement(31L, 2024, LocalDateTime.of(2025, 1, 1, 0, 0), "100");
+        FinancialStatement newer2024 = growthStatement(32L, 2024, LocalDateTime.of(2025, 2, 1, 0, 0), "200");
+        FinancialStatement statement2025 = growthStatement(33L, 2025, LocalDateTime.of(2026, 1, 1, 0, 0), "300");
+        when(statementRepository.findConfirmedByLoanApplicationIdAndProcessingStatus(
+                56L, FinancialStatementStatus.DATA_CONFIRMED))
+                .thenReturn(List.of(older2024, statement2025, newer2024));
+
+        DashboardServiceImpl service = createGrowthService(loanApplicationRepository);
+
+        List<DashboardFinancialGrowthPointDTO> points = service.getFinancialGrowth(1L, 56L);
+
+        assertThat(points).extracting(DashboardFinancialGrowthPointDTO::getPeriodKey)
+                .containsExactly("FY2024", "FY2025");
+        assertThat(points).extracting(DashboardFinancialGrowthPointDTO::getNetRevenue)
+                .containsExactly(new BigDecimal("200"), new BigDecimal("300"));
+    }
+
+    @Test
+    @DisplayName("Financial growth identifies quarter reports and labels them consistently")
+    void testFinancialGrowth_IdentifiesQuarterPeriods() {
+        LoanApplication loanApplication = LoanApplication.builder().id(57L).build();
+        LoanApplicationRepository loanApplicationRepository = mock(LoanApplicationRepository.class);
+        when(loanApplicationRepository.findByIdAndCreatedByIdAndDeletedFalse(57L, 1L))
+                .thenReturn(Optional.of(loanApplication));
+
+        FinancialStatement quarterStatement = FinancialStatement.builder()
+                .id(41L)
+                .period("Q2/2024")
+                .fiscalYear(2024)
+                .currentPeriodLabel("Q2/2024")
+                .processingStatus(FinancialStatementStatus.DATA_CONFIRMED)
+                .isDraft(false)
+                .deleted(false)
+                .items(List.of(FinancialStatementItem.builder()
+                        .key("TOTAL_ASSETS")
+                        .code("280")
+                        .statementType(FinancialStatementType.BALANCE_SHEET)
+                        .currentValue(new BigDecimal("2000"))
+                        .build()))
+                .build();
+        when(statementRepository.findConfirmedByLoanApplicationIdAndProcessingStatus(
+                57L, FinancialStatementStatus.DATA_CONFIRMED))
+                .thenReturn(List.of(quarterStatement));
+
+        List<DashboardFinancialGrowthPointDTO> points =
+                createGrowthService(loanApplicationRepository).getFinancialGrowth(1L, 57L);
+
+        assertThat(points).singleElement().satisfies(point -> {
+            assertThat(point.getPeriodKey()).isEqualTo("2024-Q2");
+            assertThat(point.getPeriodLabel()).isEqualTo("Q2/2024");
+            assertThat(point.getPeriodKind()).isEqualTo("quarter");
+            assertThat(point.getTotalAssets()).isEqualByComparingTo("2000");
+        });
+    }
+
+    @Test
+    @DisplayName("Financial growth recognizes quarter periods from OCR date labels")
+    void testFinancialGrowth_InfersQuarterFromReportDate() {
+        LoanApplication loanApplication = LoanApplication.builder().id(59L).build();
+        LoanApplicationRepository loanApplicationRepository = mock(LoanApplicationRepository.class);
+        when(loanApplicationRepository.findByIdAndCreatedByIdAndDeletedFalse(59L, 1L))
+                .thenReturn(Optional.of(loanApplication));
+
+        FinancialStatement quarterStatement = FinancialStatement.builder()
+                .id(42L)
+                .period("current")
+                .fiscalYear(2024)
+                .currentPeriodLabel("31/03/2024")
+                .processingStatus(FinancialStatementStatus.DATA_CONFIRMED)
+                .isDraft(false)
+                .deleted(false)
+                .items(Collections.emptyList())
+                .build();
+        when(statementRepository.findConfirmedByLoanApplicationIdAndProcessingStatus(
+                59L, FinancialStatementStatus.DATA_CONFIRMED))
+                .thenReturn(List.of(quarterStatement));
+
+        List<DashboardFinancialGrowthPointDTO> points =
+                createGrowthService(loanApplicationRepository).getFinancialGrowth(1L, 59L);
+
+        assertThat(points).singleElement().satisfies(point -> {
+            assertThat(point.getPeriodKey()).isEqualTo("2024-Q1");
+            assertThat(point.getPeriodLabel()).isEqualTo("Q1/2024");
+            assertThat(point.getPeriodKind()).isEqualTo("quarter");
+        });
+    }
+
+    @Test
+    @DisplayName("Financial growth excludes unconfirmed, draft, and deleted reports")
+    void testFinancialGrowth_ExcludesUnconfirmedDraftAndDeletedReports() {
+        LoanApplication loanApplication = LoanApplication.builder().id(58L).build();
+        LoanApplicationRepository loanApplicationRepository = mock(LoanApplicationRepository.class);
+        when(loanApplicationRepository.findByIdAndCreatedByIdAndDeletedFalse(58L, 1L))
+                .thenReturn(Optional.of(loanApplication));
+
+        FinancialStatement unconfirmed = growthStatement(51L, 2025, LocalDateTime.of(2026, 1, 1, 0, 0), "200");
+        unconfirmed.setProcessingStatus(FinancialStatementStatus.COMPLETED);
+        FinancialStatement draft = growthStatement(52L, 2026, LocalDateTime.of(2027, 1, 1, 0, 0), "300");
+        draft.setIsDraft(true);
+        FinancialStatement deleted = growthStatement(53L, 2027, LocalDateTime.of(2028, 1, 1, 0, 0), "400");
+        deleted.setDeleted(true);
+        when(statementRepository.findConfirmedByLoanApplicationIdAndProcessingStatus(
+                58L, FinancialStatementStatus.DATA_CONFIRMED))
+                .thenReturn(List.of(
+                        growthStatement(50L, 2024, LocalDateTime.of(2025, 1, 1, 0, 0), "100"),
+                        unconfirmed,
+                        draft,
+                        deleted
+                ));
+
+        List<DashboardFinancialGrowthPointDTO> points =
+                createGrowthService(loanApplicationRepository).getFinancialGrowth(1L, 58L);
+
+        assertThat(points).extracting(DashboardFinancialGrowthPointDTO::getPeriodKey)
+                .containsExactly("FY2024");
+    }
+
+    @Test
+    @DisplayName("Financial growth hides loan applications that the authenticated user does not own")
+    void testFinancialGrowth_RejectsUnownedLoanApplication() {
+        LoanApplicationRepository loanApplicationRepository = mock(LoanApplicationRepository.class);
+        when(loanApplicationRepository.findByIdAndCreatedByIdAndDeletedFalse(99L, 1L))
+                .thenReturn(Optional.empty());
+        DashboardServiceImpl service = createGrowthService(loanApplicationRepository);
+
+        assertThatThrownBy(() -> service.getFinancialGrowth(1L, 99L))
+                .isInstanceOf(LoanApplicationNotFoundException.class);
+        verifyNoInteractions(statementRepository);
+    }
+
+    private DashboardServiceImpl createGrowthService(LoanApplicationRepository loanApplicationRepository) {
+        return new DashboardServiceImpl(
+                companyRepository,
+                statementRepository,
+                calculationRepository,
+                assessmentRepository,
+                validationExecutionRepository,
+                riskAnalysisRepository,
+                aiAnalysisRepository,
+                evaluationCriteriaRepository,
+                objectMapper,
+                loanApplicationRepository,
+                null
+        );
+    }
+
+    private FinancialStatement growthStatement(Long id, int year, LocalDateTime updatedAt, String revenue) {
+        return FinancialStatement.builder()
+                .id(id)
+                .period(String.valueOf(year))
+                .fiscalYear(year)
+                .currentPeriodLabel("FY" + year)
+                .processingStatus(FinancialStatementStatus.DATA_CONFIRMED)
+                .isDraft(false)
+                .deleted(false)
+                .updatedAt(updatedAt)
+                .items(List.of(FinancialStatementItem.builder()
+                        .key("NET_REVENUE")
+                        .code("10")
+                        .statementType(FinancialStatementType.INCOME_STATEMENT)
+                        .currentValue(new BigDecimal(revenue))
+                        .build()))
+                .build();
     }
 
     // 12. Filtering risks by severity, category, and status

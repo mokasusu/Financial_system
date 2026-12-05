@@ -31,6 +31,8 @@ import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.util.Collections;
@@ -173,7 +175,39 @@ class FinancialStatementServiceTest {
         assertThat(response.getStatus()).isEqualTo(FinancialStatementStatus.QUEUED);
 
         verify(statementRepository).save(any(FinancialStatement.class));
-        verify(ocrIntegrationService).processFinancialStatementAsync(100L);
+        verify(ocrIntegrationService).processFinancialStatementAsync(eq(100L), any(byte[].class), eq(true));
+    }
+
+    @Test
+    @DisplayName("Upload inside active transaction should defer OCR async trigger until afterCommit")
+    void uploadFinancialStatement_DefersAsyncUntilAfterCommit() {
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "bctc_2023.pdf", "application/pdf", "dummy pdf content".getBytes()
+        );
+
+        when(userRepository.findById(1L)).thenReturn(Optional.of(sampleUser));
+        when(companyRepository.findByUserIdAndDeletedFalse(1L)).thenReturn(Optional.of(sampleCompany));
+        when(statementRepository.save(any(FinancialStatement.class))).thenAnswer(invocation -> {
+            FinancialStatement s = invocation.getArgument(0);
+            s.setId(100L);
+            return s;
+        });
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            statementService.uploadFinancialStatement(1L, file, "current", true, false);
+
+            // Must NOT fire before transaction commits
+            verifyNoInteractions(ocrIntegrationService);
+
+            for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCommit();
+            }
+
+            verify(ocrIntegrationService).processFinancialStatementAsync(eq(100L), any(byte[].class), eq(false));
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     @Test

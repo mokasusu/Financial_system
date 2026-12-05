@@ -10,9 +10,6 @@ import {
   Tooltip,
   Legend,
   ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell,
 } from "recharts";
 import type { DashboardVisualAnalytics } from "../types";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -35,15 +32,21 @@ export function VisualAnalytics({
   // 1. Data for 8 Key Ratios Bar Chart from configured key ratios
   const keyConfigs = thresholds.filter((t) => t.isKeyRatio).slice(0, 8);
 
-  const chartData = keyConfigs.map((config) => {
+  const chartData = keyConfigs.flatMap((config) => {
     const found = data.ratioComparisons?.find(
       (rc) => rc.ratioCode?.toUpperCase() === config.code.toUpperCase()
     );
+    if (
+      typeof found?.actualValue !== "number" ||
+      !Number.isFinite(found.actualValue)
+    ) {
+      return [];
+    }
 
     const isPercent =
       config.unit === "PERCENT" || found?.unit === "PERCENT" || found?.unit === "%";
 
-    let rawVal = found?.actualValue ?? 0;
+    const rawVal = found.actualValue;
     let pctActual = 0;
     if (rawVal !== null && rawVal !== undefined) {
       pctActual = isPercent
@@ -71,27 +74,9 @@ export function VisualAnalytics({
     };
   });
 
-  const hasChartData = chartData.some((d) => d.actual > 0) || (data.ratioComparisons && data.ratioComparisons.length > 0);
-
-  // 2. Data for Capital Structure Donut Chart
-  const totalAssets = data.capitalStructure?.totalAssets || 0;
-  const liabilities = data.capitalStructure?.totalLiabilities || 0;
-  const equity = data.capitalStructure?.equity || 0;
-
-  const debtPercent = totalAssets > 0 ? Number(((liabilities / totalAssets) * 100).toFixed(0)) : 0;
-  const equityPercent = totalAssets > 0 ? Number(((equity / totalAssets) * 100).toFixed(0)) : 0;
-
-  const donutData = totalAssets > 0 ? [
-    { name: "Vốn CSH", value: equity, percent: equityPercent },
-    { name: "Nợ Phải Trả", value: liabilities, percent: debtPercent },
-  ] : [];
-
-  const DONUT_COLORS = ["#006c49", "#6ee7b7"];
-
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-      {/* 8 Ratios Grouped Bar Chart (2 cols on lg) */}
-      <Card className="lg:col-span-2 bg-white">
+    <div>
+      <Card className="h-full bg-white">
         <CardHeader className="pb-2 flex flex-row items-center justify-between">
           <div>
             <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-700">
@@ -135,13 +120,13 @@ export function VisualAnalytics({
                     borderRadius: "8px",
                     fontSize: "12px",
                   }}
-                  formatter={(val: any, name: any, item: any) => {
+                  formatter={(val, name, item) => {
                     const isPct = item.payload?.isPercent;
                     const num = Number(val);
                     if (isPct) {
-                      return [`${num.toFixed(2)}x (${(num * 100).toFixed(2)}%)`, name];
+                      return [`${num.toFixed(2)}x (${(num * 100).toFixed(2)}%)`, String(name)];
                     }
-                    return [`${num.toFixed(2)}x`, name];
+                    return [`${num.toFixed(2)}x`, String(name)];
                   }}
                 />
                 <Legend
@@ -170,88 +155,6 @@ export function VisualAnalytics({
               </p>
               <p className="text-[11px] text-slate-400">
                 Dữ liệu sẽ được hiển thị khi BCTC hoàn tất bước tính toán.
-              </p>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Capital Structure Donut Chart (1 col on lg) */}
-      <Card className="bg-white flex flex-col justify-between">
-        <CardHeader className="pb-2">
-          <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-700">
-            CƠ CẤU NGUỒN VỐN (TT200)
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="flex-1 flex flex-col items-center justify-center pt-2">
-          {totalAssets > 0 ? (
-            <>
-              <div className="h-52 w-full relative">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={donutData}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={55}
-                      outerRadius={80}
-                      paddingAngle={3}
-                      dataKey="value"
-                    >
-                      {donutData.map((entry, index) => (
-                        <Cell
-                          key={`cell-${index}`}
-                          fill={DONUT_COLORS[index % DONUT_COLORS.length]}
-                        />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      formatter={(val: unknown) => [
-                        `${Number(val).toLocaleString("vi-VN")} VND`,
-                        "",
-                      ]}
-                      contentStyle={{
-                        backgroundColor: "#ffffff",
-                        borderColor: "#e2e8f0",
-                        borderRadius: "8px",
-                        fontSize: "12px",
-                      }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-
-                {/* Donut Center Text */}
-                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                  <span className="text-xl font-extrabold text-slate-900 font-mono">
-                    {equityPercent}%
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-medium">Vốn CSH</span>
-                </div>
-              </div>
-
-              {/* Legend Details */}
-              <div className="w-full pt-3 border-t border-slate-100 flex items-center justify-around text-xs">
-                <div className="flex items-center gap-1.5">
-                  <span className="h-3 w-3 rounded-full bg-[#006c49]" />
-                  <span className="text-slate-600 font-medium">
-                    Vốn CSH: <strong>{equityPercent}%</strong>
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="h-3 w-3 rounded-full bg-[#6ee7b7]" />
-                  <span className="text-slate-600 font-medium">
-                    Nợ Phải Trả: <strong>{debtPercent}%</strong>
-                  </span>
-                </div>
-              </div>
-            </>
-          ) : (
-            <div className="py-12 text-center text-slate-400 space-y-1">
-              <p className="font-semibold text-xs text-slate-600">
-                Chưa có dữ liệu cơ cấu nguồn vốn
-              </p>
-              <p className="text-[11px] text-slate-400">
-                Dữ liệu sẽ được tổng hợp tự động từ Bảng cân đối kế toán.
               </p>
             </div>
           )}

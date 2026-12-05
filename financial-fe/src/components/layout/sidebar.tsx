@@ -4,11 +4,9 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard,
-  FileSpreadsheet,
   Building2,
   SlidersHorizontal,
   LogOut,
-  ChevronRight,
 } from "lucide-react";
 import { useAuthStore } from "@/stores/auth-store";
 import { cn } from "@/lib/utils";
@@ -21,18 +19,13 @@ const navigationItems = [
     badge: "Tổng quan",
   },
   {
-    name: "Phân tích BCTC",
-    href: "/statements/pipeline",
-    icon: FileSpreadsheet,
-    badge: "7 bước",
-  },
-  {
-    name: "Hồ sơ Doanh nghiệp",
-    href: "/company",
+    name: "Hồ sơ Vay vốn",
+    href: "/loan-applications",
     icon: Building2,
+    badge: "Đa hồ sơ",
   },
   {
-    name: "Tiêu chí & Quy tắc",
+    name: "Ngưỡng chỉ số ngành",
     href: "/settings",
     icon: SlidersHorizontal,
   },
@@ -76,7 +69,6 @@ export function Sidebar() {
         {navigationItems.map((item) => {
           const isActive =
             pathname === item.href ||
-            (item.href === "/statements/pipeline" && pathname.startsWith("/statements")) ||
             (item.href !== "/dashboard" && pathname.startsWith(item.href));
           const Icon = item.icon;
 
