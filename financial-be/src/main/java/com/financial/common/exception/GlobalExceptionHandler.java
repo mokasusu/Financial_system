@@ -106,6 +106,13 @@ public class GlobalExceptionHandler {
                                 .body(ApiResponse.error(ex.getMessage(), errorCode));
         }
 
+        @ExceptionHandler(QuotaExceededException.class)
+        public ResponseEntity<ApiResponse<Map<String, String>>> handleQuotaExceededException(QuotaExceededException ex) {
+                return ResponseEntity
+                                .status(HttpStatus.PAYMENT_REQUIRED)
+                                .body(ApiResponse.error(ex.getMessage(), ex.getErrorCode(),
+                                                Map.of("feature", ex.getFeature().name())));
+        }
         @ExceptionHandler(ConcurrentAIAnalysisException.class)
         public ResponseEntity<ApiResponse<Void>> handleConcurrentAIAnalysisException(ConcurrentAIAnalysisException ex) {
                 return ResponseEntity

@@ -2,6 +2,7 @@ package com.financial.modules.aianalysis.service;
 
 import com.financial.common.exception.*;
 import com.financial.modules.aianalysis.config.OpenRouterProperties;
+import com.financial.modules.billing.service.EntitlementService;
 import com.financial.modules.aianalysis.dto.AIAnalysisFinalCommentRequest;
 import com.financial.modules.aianalysis.dto.AIAnalysisGenerateRequest;
 import com.financial.modules.aianalysis.dto.AIAnalysisHistoryResponse;
@@ -71,6 +72,9 @@ class AIAnalysisServiceTest {
     @Mock
     private AIAnalysisAsyncProcessor asyncProcessor;
 
+    @Mock
+    private EntitlementService entitlementService;
+
     private final AIAnalysisMapper mapper = new AIAnalysisMapper();
     private OpenRouterProperties openRouterProperties;
     private AIAnalysisService aiAnalysisService;
@@ -99,7 +103,8 @@ class AIAnalysisServiceTest {
                 payloadBuilder,
                 asyncProcessor,
                 mapper,
-                openRouterProperties
+                openRouterProperties,
+                entitlementService
         );
 
         company = Company.builder().id(10L).companyName("Công ty ABC").build();

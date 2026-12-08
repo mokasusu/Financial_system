@@ -3,9 +3,8 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLoanApplicationStore } from "@/stores/loan-application-store";
-import { useAuthStore } from "@/stores/auth-store";
 import { statementService } from "@/features/statements/services";
-import { getBaseURL } from "@/lib/api-client";
+import { useStatementFileUrl } from "@/features/statements/use-statement-file-url";
 import { formatFinancialAmount } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,7 +24,7 @@ import {
 export function StatementCompareDrawer() {
   const statementId = useLoanApplicationStore((state) => state.compareDrawerStatementId);
   const closeDrawer = useLoanApplicationStore((state) => state.closeCompareDrawer);
-  const token = useAuthStore((state) => state.accessToken);
+  const fileView = useStatementFileUrl(statementId);
 
   const [activeTab, setActiveTab] = useState<
     "ALL" | "BALANCE_SHEET" | "INCOME_STATEMENT" | "CASH_FLOW"
@@ -47,10 +46,7 @@ export function StatementCompareDrawer() {
 
   if (!statementId) return null;
 
-  const apiBaseUrl = getBaseURL();
-  const streamUrl = `${apiBaseUrl}/api/financial-statements/${statementId}/file${
-    token ? `?token=${encodeURIComponent(token)}` : ""
-  }`;
+  const streamUrl = fileView.url ?? "";
 
   const isImageFile =
     statement?.contentType?.startsWith("image/") ||
@@ -165,7 +161,16 @@ export function StatementCompareDrawer() {
             )}
 
             <div className="flex-1 overflow-auto flex items-center justify-center bg-slate-700/90">
-              {isImageFile ? (
+              {fileView.isLoading ? (
+                <div className="text-slate-200 text-xs">Đang tải tài liệu gốc...</div>
+              ) : fileView.error ? (
+                <div className="flex flex-col items-center gap-2 text-slate-200 text-xs">
+                  <span>{fileView.error}</span>
+                  <Button type="button" size="sm" variant="outline" onClick={fileView.reload}>
+                    Thử lại
+                  </Button>
+                </div>
+              ) : !streamUrl ? null : isImageFile ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={streamUrl}

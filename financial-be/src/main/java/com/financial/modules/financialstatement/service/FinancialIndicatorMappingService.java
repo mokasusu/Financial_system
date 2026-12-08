@@ -377,6 +377,53 @@ public class FinancialIndicatorMappingService {
         return item;
     }
 
+    /**
+     * Builds an empty set of standard indicator items (with drafts) for manual data entry.
+     * No OCR is involved; every item is MATCHED so the user can simply fill in values.
+     */
+    public List<FinancialStatementItem> buildManualTemplateItems(FinancialStatement statement, String accountingStandard) {
+        String std = accountingStandard != null && !accountingStandard.isBlank()
+                ? accountingStandard.trim().toUpperCase() : "TT200";
+        statement.setAccountingStandard(std);
+
+        List<StandardIndicatorDef> defs = new ArrayList<>();
+        for (StandardIndicatorDef def : standardDefinitions.values()) {
+            if (std.equalsIgnoreCase(def.accountingStandard())) {
+                defs.add(def);
+            }
+        }
+        defs.sort(Comparator
+                .comparingInt((StandardIndicatorDef d) -> d.statementType().ordinal())
+                .thenComparingInt(d -> {
+                    try {
+                        return Integer.parseInt(d.code());
+                    } catch (NumberFormatException e) {
+                        return Integer.MAX_VALUE;
+                    }
+                }));
+
+        List<FinancialStatementItem> items = new ArrayList<>();
+        for (StandardIndicatorDef def : defs) {
+            FinancialStatementItem item = FinancialStatementItem.builder()
+                    .financialStatement(statement)
+                    .statementType(def.statementType())
+                    .accountingStandard(std)
+                    .code(def.code())
+                    .key(def.key())
+                    .label(def.label())
+                    .rawLabel(def.label())
+                    .unit("VND")
+                    .mappingStatus(MappingStatus.MATCHED)
+                    .build();
+            item.setDraft(FinancialStatementItemDraft.builder()
+                    .financialStatementItem(item)
+                    .edited(false)
+                    .build());
+            items.add(item);
+        }
+        return items;
+    }
+
     private MappingStatus parseMappingStatus(String statusStr, MappingStatus defaultStatus) {
         if (statusStr == null) return defaultStatus;
         try {

@@ -10,7 +10,8 @@ import {
 } from "@/features/statements/services";
 import { dashboardService } from "@/features/dashboard/services";
 import type { DashboardKPI } from "@/features/dashboard/types";
-import { getBaseURL } from "@/lib/api-client";
+import { MANUAL_ENTRY_CONTENT_TYPE } from "@/features/auth/roles";
+import { useStatementFileUrl } from "@/features/statements/use-statement-file-url";
 import { formatFinancialAmount } from "@/lib/utils";
 import { PipelineStepper } from "@/features/statements/components/pipeline-stepper";
 import type { StatementItem } from "@/features/statements/types";
@@ -38,7 +39,6 @@ import {
   Check,
   RotateCcw,
 } from "lucide-react";
-import { useAuthStore } from "@/stores/auth-store";
 
 interface AnalysisPageProps {
   params: Promise<{ id: string }>;
@@ -140,16 +140,9 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
     statement?.processingStatus === "DATA_CONFIRMED" ||
     statement?.status === "DATA_CONFIRMED";
 
-  const token = useAuthStore((state) => state.accessToken);
-  const apiBaseUrl = getBaseURL();
-
-  const filePreviewUrl = statement?.fileUrl
-    ? (statement.fileUrl.startsWith("http")
-      ? `${statement.fileUrl}${token ? `?token=${encodeURIComponent(token)}` : ""}`
-      : `${apiBaseUrl}${statement.fileUrl.startsWith("/") ? "" : "/"}${statement.fileUrl}${token ? `?token=${encodeURIComponent(token)}` : ""}`)
-    : statementId
-      ? `${apiBaseUrl}/api/financial-statements/${statementId}/file${token ? `?token=${encodeURIComponent(token)}` : ""}`
-      : null;
+  const isManualEntry = statement?.contentType === MANUAL_ENTRY_CONTENT_TYPE;
+  const fileView = useStatementFileUrl(isManualEntry || !statement ? null : statementId);
+  const filePreviewUrl = fileView.url;
 
   const currentPeriodText =
     statement?.currentPeriodLabel ||
@@ -1107,7 +1100,12 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
             </CardHeader>
 
             <CardContent className="flex-1 p-0 bg-slate-100 relative overflow-hidden flex flex-col">
-              {filePreviewUrl ? (
+              {isManualEntry ? (
+                <div className="flex flex-col items-center justify-center h-full text-slate-500 p-8 text-center space-y-1">
+                  <p className="text-xs font-semibold text-slate-700">Báo cáo nhập thủ công</p>
+                  <p className="text-[11px] text-slate-400 max-w-xs">Không có tài liệu gốc. Hãy nhập trực tiếp các chỉ số ở bảng bên trái.</p>
+                </div>
+              ) : filePreviewUrl ? (
                 <iframe
                   src={filePreviewUrl}
                   className="w-full h-full border-0 bg-white"
@@ -1115,7 +1113,7 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                 />
               ) : (
                 <div className="flex flex-col items-center justify-center h-full text-slate-400 p-8 text-center space-y-2">
-                  <Loader2 className="h-8 w-8 animate-spin text-[#006c49]" />
+                  {fileView.error ? (<button type="button" onClick={fileView.reload} className="text-xs text-red-600 underline">{fileView.error}</button>) : (<Loader2 className="h-8 w-8 animate-spin text-[#006c49]" />)}
                   <p className="text-xs font-medium text-slate-600">
                     Đang chuẩn bị hiển thị tài liệu gốc...
                   </p>

@@ -46,6 +46,25 @@ export default function NewStatementPipelinePage() {
     }
   };
 
+  const handleManualEntry = async () => {
+    if (!activeLoanId) {
+      setErrorMessage("Vui lòng chọn hoặc tạo Hồ sơ Yêu cầu Vay vốn trước khi nhập BCTC.");
+      return;
+    }
+    try {
+      setIsLoading(true);
+      setErrorMessage(null);
+      const res = await statementService.createManual(activeLoanId);
+      router.push(`/statements/${res.id}/analysis?step=3`);
+    } catch (err: unknown) {
+      setErrorMessage(
+        (err as { message?: string })?.message || "Không thể tạo báo cáo nhập thủ công."
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedFile) {
@@ -187,6 +206,16 @@ export default function NewStatementPipelinePage() {
                 disabled={isLoading}
               >
                 Hủy bỏ
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleManualEntry}
+                disabled={isLoading}
+                title="Miễn phí - không dùng OCR"
+              >
+                Nhập thủ công (miễn phí)
               </Button>
 
               <Button

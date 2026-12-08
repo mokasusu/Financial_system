@@ -1,5 +1,7 @@
 package com.financial.modules.aianalysis.service;
 
+import com.financial.modules.billing.enums.UsageFeature;
+import com.financial.modules.billing.service.EntitlementService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.financial.common.config.AsyncConfig;
@@ -41,6 +43,7 @@ public class AIAnalysisAsyncProcessor {
     private final SystemPromptProvider systemPromptProvider;
     private final AIAnalysisMapper mapper;
     private final ObjectMapper objectMapper;
+    private final EntitlementService entitlementService;
 
     @Async(AsyncConfig.AI_TASK_EXECUTOR)
     @Transactional
@@ -103,12 +106,15 @@ public class AIAnalysisAsyncProcessor {
             analysis.setCompletedAt(LocalDateTime.now());
 
             aiAnalysisRepository.save(analysis);
+            entitlementService.commitQuietly(UsageFeature.AI, analysisId);
             log.info("Successfully completed AI financial analysis for ID {}. Summary: {} chars",
                     analysisId, parsed.getExecutiveSummary() != null ? parsed.getExecutiveSummary().length() : 0);
 
         } catch (Exception ex) {
             log.error("AI Analysis encountered an error for ID {}: {}. Triggering smart financial commentary fallback.",
                     analysisId, ex.getMessage());
+            // The user did not receive a genuine AI result, so the credit is returned.
+            entitlementService.refundQuietly(UsageFeature.AI, analysisId);
             try {
                 generateRuleBasedFallback(analysis, payload, ex.getMessage());
             } catch (Exception fallbackEx) {

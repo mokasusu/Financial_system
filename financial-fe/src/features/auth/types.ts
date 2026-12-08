@@ -1,4 +1,5 @@
 export type UserStatus = "ACTIVE" | "INACTIVE" | "LOCKED";
+export type UserRole = "USER" | "ADMIN";
 export type AuthProvider = "LOCAL" | "GOOGLE";
 
 export interface User {
@@ -8,6 +9,7 @@ export interface User {
   phoneNumber?: string | null;
   avatarUrl?: string | null;
   status: UserStatus;
+  role?: UserRole;
   provider: AuthProvider;
   createdAt?: string;
   updatedAt?: string;

@@ -22,6 +22,20 @@ function resolvePageHeaderMeta(pathname: string) {
       icon: Building2,
     };
   }
+  if (pathname.startsWith("/billing")) {
+    return {
+      title: "Gói cước & Thanh toán",
+      subtitle: "Quản lý gói tháng/năm, mua lượt lẻ OCR / AI / Xuất tờ trình và lịch sử giao dịch",
+      icon: FileText,
+    };
+  }
+  if (pathname.startsWith("/admin")) {
+    return {
+      title: "Quản trị hệ thống",
+      subtitle: "Quản lý gói cước, doanh thu và quyền truy cập người dùng",
+      icon: SlidersHorizontal,
+    };
+  }
   if (pathname.startsWith("/settings")) {
     return {
       title: "Ngưỡng chỉ số ngành",

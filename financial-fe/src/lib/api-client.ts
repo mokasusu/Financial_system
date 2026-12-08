@@ -4,6 +4,7 @@ import axios, {
   InternalAxiosRequestConfig,
 } from "axios";
 import { useAuthStore } from "@/stores/auth-store";
+import { useQuotaStore, type UsageFeature } from "@/stores/quota-store";
 import type { ApiResponse, ApiError } from "@/types/api";
 import type { AuthResponse } from "@/features/auth/types";
 
@@ -161,6 +162,12 @@ apiClient.interceptors.response.use(
       } finally {
         isRefreshing = false;
       }
+    }
+
+    // 402 QUOTA_EXCEEDED: open the global "out of credits" dialog, then let callers handle the error too.
+    if (error.response?.status === 402 && error.response.data?.errorCode === "QUOTA_EXCEEDED") {
+      const feature = (error.response.data.data as { feature?: UsageFeature } | undefined)?.feature ?? null;
+      useQuotaStore.getState().show(feature, error.response.data.message);
     }
 
     return Promise.reject(normalizeError(error));

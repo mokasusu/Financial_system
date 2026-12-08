@@ -4,6 +4,8 @@ import com.financial.common.config.OpenApiConfig;
 import com.financial.common.response.ApiResponse;
 import com.financial.common.response.PageResponse;
 import com.financial.modules.auth.security.UserPrincipal;
+import com.financial.modules.billing.enums.UsageFeature;
+import com.financial.modules.billing.service.EntitlementService;
 import com.financial.modules.loanapplication.dto.CreditProposalReportResponse;
 import com.financial.modules.loanapplication.dto.LoanApplicationRequest;
 import com.financial.modules.loanapplication.dto.LoanApplicationResponse;
@@ -37,6 +39,7 @@ public class LoanApplicationController {
 
     private final LoanApplicationService loanApplicationService;
     private final CreditProposalReportService creditProposalReportService;
+    private final EntitlementService entitlementService;
 
     @GetMapping
     @Operation(
@@ -134,9 +137,14 @@ public class LoanApplicationController {
             @Parameter(description = "ID phiên BCTC trọng tâm cần phân tích sâu (mặc định lấy kỳ BCTC mới nhất đã xác nhận)")
             @RequestParam(required = false) Long statementId
     ) {
+        CreditProposalReportResponse report =
+                creditProposalReportService.generateProposalReport(userPrincipal.getId(), id, statementId);
+        // Charged once per loan application (re-opening the same proposal is free), and only after the report was built.
+        entitlementService.reserve(userPrincipal.getId(), UsageFeature.EXPORT, id);
+        entitlementService.commitQuietly(UsageFeature.EXPORT, id);
         return ResponseEntity.ok(ApiResponse.success(
                 "Tổng hợp dữ liệu tờ trình đề xuất cấp tín dụng thành công",
-                creditProposalReportService.generateProposalReport(userPrincipal.getId(), id, statementId)
+                report
         ));
     }
 }

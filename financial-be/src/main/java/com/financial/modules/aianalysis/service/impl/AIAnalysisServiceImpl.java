@@ -1,5 +1,7 @@
 package com.financial.modules.aianalysis.service.impl;
 
+import com.financial.modules.billing.enums.UsageFeature;
+import com.financial.modules.billing.service.EntitlementService;
 import com.financial.common.exception.*;
 import com.financial.modules.aianalysis.config.OpenRouterProperties;
 import com.financial.modules.aianalysis.dto.*;
@@ -51,6 +53,7 @@ public class AIAnalysisServiceImpl implements AIAnalysisService {
     private final AIAnalysisAsyncProcessor asyncProcessor;
     private final AIAnalysisMapper mapper;
     private final OpenRouterProperties openRouterProperties;
+    private final EntitlementService entitlementService;
 
     @Override
     @Transactional
@@ -105,6 +108,7 @@ public class AIAnalysisServiceImpl implements AIAnalysisService {
                 running.setErrorMessage("AI analysis process timed out or was interrupted. Automatically cancelled to allow retry.");
                 running.setCompletedAt(java.time.LocalDateTime.now());
                 aiAnalysisRepository.save(running);
+                entitlementService.refundQuietly(UsageFeature.AI, running.getId());
             } else {
                 throw new ConcurrentAIAnalysisException(assessmentId,
                         "Hệ thống đang tiến hành phân tích AI cho hồ sơ đánh giá #" + assessmentId + " (Trạng thái: " + running.getStatus() + "). Vui lòng đợi trong giây lát.");
@@ -136,6 +140,7 @@ public class AIAnalysisServiceImpl implements AIAnalysisService {
                 .build();
 
         AIAnalysis saved = aiAnalysisRepository.save(analysis);
+        entitlementService.reserve(userId, UsageFeature.AI, saved.getId());
         log.info("Registered new AIAnalysis ID {} (version {}) in PENDING status. Triggering async task.", saved.getId(), saved.getAnalysisVersion());
 
         Long savedAnalysisId = saved.getId();
@@ -239,10 +244,37 @@ public class AIAnalysisServiceImpl implements AIAnalysisService {
     public AIAnalysisResponse updateFinalCommentForStatement(Long userId, Long statementId, AIAnalysisFinalCommentRequest request) {
         List<AIAnalysis> list = aiAnalysisRepository.findByFinancialStatementId(statementId);
         if (list.isEmpty()) {
-            throw new AIAnalysisNotFoundException("Không tìm thấy nhận định AI cho báo cáo ID: " + statementId);
-        }
-        AIAnalysis latest = list.get(list.size() - 1);
+            return createManualAnalysisWithComment(userId, statementId, request);
+        }        AIAnalysis latest = list.get(list.size() - 1);
         return updateFinalComment(userId, latest.getId(), request);
+    }
+
+    /**
+     * Manual-comment path (no AI used): persists the user's own commentary as a COMPLETED/EDITED analysis row
+     * so dashboards and credit proposal reports read it exactly like an AI-authored comment.
+     */
+    private AIAnalysisResponse createManualAnalysisWithComment(
+            Long userId, Long statementId, AIAnalysisFinalCommentRequest request) {
+        Assessment assessment = assessmentRepository.findTopByFinancialStatementIdOrderByAssessmentVersionDesc(statementId)
+                .orElseThrow(() -> new AIAnalysisNotFoundException(
+                        "Chưa có kết quả đánh giá cho báo cáo ID: " + statementId + ". Vui lòng chạy tính toán thẩm định trước khi nhập nhận xét."));
+
+        ResolvedAssessmentContext context = resolveOwnedAssessment(userId, assessment.getId());
+
+        AIAnalysis manual = AIAnalysis.builder()
+                .assessment(assessment)
+                .financialStatement(assessment.getFinancialStatement())
+                .company(context.company())
+                .analysisVersion(aiAnalysisRepository.countByAssessmentId(assessment.getId()) + 1)
+                .provider("MANUAL")
+                .model("MANUAL")
+                .status(AIAnalysisStatus.COMPLETED)
+                .reviewStatus(AIReviewStatus.EDITED)
+                .finalComment(request.getFinalComment())
+                .completedAt(java.time.LocalDateTime.now())
+                .build();
+
+        return mapper.toAnalysisResponse(aiAnalysisRepository.save(manual));
     }
 
     private record ResolvedAssessmentContext(Assessment assessment, Company company) {}

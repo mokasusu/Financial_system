@@ -2,6 +2,7 @@ package com.financial.modules.user.dto;
 
 import com.financial.modules.user.entity.User;
 import com.financial.modules.user.enums.AuthProvider;
+import com.financial.modules.user.enums.UserRole;
 import com.financial.modules.user.enums.UserStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.AllArgsConstructor;
@@ -36,6 +37,9 @@ public class UserResponse {
     @Schema(description = "Account status", example = "ACTIVE")
     private UserStatus status;
 
+    @Schema(description = "Access role", example = "USER")
+    private UserRole role;
+
     @Schema(description = "Authentication provider", example = "LOCAL")
     private AuthProvider provider;
 
@@ -56,6 +60,7 @@ public class UserResponse {
                 .phoneNumber(user.getPhoneNumber())
                 .avatarUrl(user.getAvatarUrl())
                 .status(user.getStatus())
+                .role(user.getRole())
                 .provider(user.getProvider())
                 .createdAt(user.getCreatedAt())
                 .updatedAt(user.getUpdatedAt())

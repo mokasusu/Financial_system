@@ -22,12 +22,12 @@ export function CoreKpiScoreboard({
     const config = getConfig(code);
     const effectiveConfig = found?.safeThreshold !== undefined && found?.safeThreshold !== null
       ? {
-          ...config,
-          safeThreshold: Number(found.safeThreshold),
-          warningThreshold: Number(found.warningThreshold ?? config.warningThreshold),
-          industryBenchmark: Number(found.industryBenchmark ?? config.industryBenchmark),
-          direction: found.direction || config.direction,
-        }
+        ...config,
+        safeThreshold: Number(found.safeThreshold),
+        warningThreshold: Number(found.warningThreshold ?? config.warningThreshold),
+        industryBenchmark: Number(found.industryBenchmark ?? config.industryBenchmark),
+        direction: found.direction || config.direction,
+      }
       : config;
     const evaluation = evaluateRatioHealth(found?.value ?? null, effectiveConfig, found?.bandStatus);
 
@@ -96,11 +96,6 @@ export function CoreKpiScoreboard({
         <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700">
           Chỉ số tài chính cốt lõi
         </h2>
-        {periodLabel && (
-          <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500">
-            Kỳ dữ liệu: <strong className="text-xs font-bold text-slate-900">{periodLabel}</strong>
-          </span>
-        )}
       </div>
       <div className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {items.map((item) => {
@@ -110,11 +105,11 @@ export function CoreKpiScoreboard({
           const gaugeBg =
             status === "SAFE"
               ? "bg-[#006c49]"
-            : status === "WARNING"
-            ? "bg-[#f59e0b]"
-            : status === "DANGER"
-            ? "bg-[#ef4444]"
-            : "bg-slate-300";
+              : status === "WARNING"
+                ? "bg-[#f59e0b]"
+                : status === "DANGER"
+                  ? "bg-[#ef4444]"
+                  : "bg-slate-300";
           const valueColor =
             status === "SAFE"
               ? "text-[#006c49]"

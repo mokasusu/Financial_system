@@ -5,6 +5,7 @@ import com.financial.common.exception.OpenRouterApiException;
 import com.financial.common.exception.OpenRouterTimeoutException;
 import com.financial.modules.aianalysis.client.OpenRouterClient;
 import com.financial.modules.aianalysis.config.OpenRouterProperties;
+import com.financial.modules.billing.service.EntitlementService;
 import com.financial.modules.aianalysis.dto.internal.AIAnalysisInputPayload;
 import com.financial.modules.aianalysis.entity.AIAnalysis;
 import com.financial.modules.aianalysis.enums.AIAnalysisStatus;
@@ -43,6 +44,9 @@ class AIAnalysisAsyncProcessorTest {
     @Mock
     private SystemPromptProvider systemPromptProvider;
 
+    @Mock
+    private EntitlementService entitlementService;
+
     private OpenRouterProperties openRouterProperties;
     private final AIAnalysisMapper mapper = new AIAnalysisMapper();
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -62,7 +66,8 @@ class AIAnalysisAsyncProcessorTest {
                 openRouterProperties,
                 systemPromptProvider,
                 mapper,
-                objectMapper
+                objectMapper,
+                entitlementService
         );
 
         IdentifiedRisk upstreamRisk = IdentifiedRisk.builder()

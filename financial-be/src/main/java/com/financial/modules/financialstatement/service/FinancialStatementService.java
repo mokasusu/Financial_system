@@ -32,6 +32,10 @@ public interface FinancialStatementService {
         return uploadFinancialStatement(userId, file, period, enableAi, storeImages);
     }
 
+    /** Creates a statement without any file/OCR, pre-populated with the standard indicator template. */
+    FinancialStatementUploadResponse createManualStatement(
+            Long userId, Long loanApplicationId, String period, String accountingStandard);
+
     FinancialStatementStatusResponse triggerExtraction(Long userId, Long statementId);
 
     FinancialStatementStatusResponse getFinancialStatementStatus(Long userId, Long statementId);

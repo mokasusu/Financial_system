@@ -21,6 +21,9 @@ import com.financial.modules.financialstatement.mapper.FinancialStatementMapper;
 import com.financial.modules.financialstatement.repository.FinancialStatementItemDraftRepository;
 import com.financial.modules.financialstatement.repository.FinancialStatementItemRepository;
 import com.financial.modules.financialstatement.repository.FinancialStatementRepository;
+import com.financial.modules.billing.enums.UsageFeature;
+import com.financial.modules.billing.service.EntitlementService;
+import com.financial.modules.financialstatement.service.FinancialIndicatorMappingService;
 import com.financial.modules.financialstatement.service.FinancialStatementService;
 import com.financial.modules.financialstatement.service.OcrIntegrationService;
 import com.financial.modules.loanapplication.entity.LoanApplication;
@@ -78,6 +81,12 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
     private final ValidationExecutionRepository validationExecutionRepository;
     private final LoanApplicationRepository loanApplicationRepository;
     private final SupabaseStorageService supabaseStorageService;
+    private final FinancialIndicatorMappingService manualTemplateService = new FinancialIndicatorMappingService();
+
+    @Autowired(required = false)
+    private EntitlementService entitlementService;
+
+    public static final String MANUAL_ENTRY_CONTENT_TYPE = "application/x-manual-entry";
 
     public FinancialStatementServiceImpl(
             FinancialStatementRepository statementRepository,
@@ -190,6 +199,10 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
                     .orElseThrow(() -> new CompanyNotFoundException("No active company found for user ID: " + userId + ". Please create a company profile first."));
         }
 
+        if (entitlementService != null) {
+            entitlementService.assertAvailable(userId, UsageFeature.OCR);
+        }
+
         validateFile(file);
         String sanitizedFilename = sanitizeFilename(file.getOriginalFilename());
 
@@ -246,6 +259,9 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
                 .build();
 
         FinancialStatement savedStatement = statementRepository.save(statement);
+        if (entitlementService != null) {
+            entitlementService.reserve(userId, UsageFeature.OCR, savedStatement.getId());
+        }
         log.info("Financial statement record {} created in QUEUED status (loanApp={}, company={})",
                 savedStatement.getId(),
                 loanApplication != null ? loanApplication.getId() : null,
@@ -264,8 +280,76 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
 
     @Override
     @Transactional
+    public FinancialStatementUploadResponse createManualStatement(
+            Long userId, Long loanApplicationId, String period, String accountingStandard) {
+
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new UserNotFoundException("User not found with ID: " + userId));
+
+        LoanApplication loanApplication = null;
+        Company company = companyRepository.findByUserIdAndDeletedFalse(userId).orElse(null);
+
+        if (loanApplicationRepository != null) {
+            if (loanApplicationId != null) {
+                loanApplication = loanApplicationRepository.findByIdAndCreatedByIdAndDeletedFalse(loanApplicationId, userId)
+                        .orElseThrow(() -> new LoanApplicationNotFoundException(loanApplicationId));
+            } else {
+                loanApplication = loanApplicationRepository.findTopByCreatedByIdAndDeletedFalseOrderByUpdatedAtDesc(userId)
+                        .orElse(null);
+            }
+        }
+        if (loanApplication == null && company == null) {
+            throw new LoanApplicationNotFoundException("Chưa có hồ sơ yêu cầu vay vốn nào. Vui lòng khởi tạo hồ sơ vay trước khi nhập BCTC.");
+        }
+
+        if (loanApplication != null && loanApplication.getWorkflowStatus() == LoanWorkflowStatus.DRAFT) {
+            loanApplication.setWorkflowStatus(LoanWorkflowStatus.ANALYZING);
+            loanApplicationRepository.save(loanApplication);
+        }
+
+        FinancialStatement statement = FinancialStatement.builder()
+                .loanApplication(loanApplication)
+                .company(company)
+                .uploadedBy(user)
+                .fileName("Nhập thủ công")
+                .fileSize(0L)
+                .contentType(MANUAL_ENTRY_CONTENT_TYPE)
+                .period(period != null && !period.isBlank() ? period : "current")
+                .processingStatus(FinancialStatementStatus.REVIEWING_DATA)
+                .uploadedAt(LocalDateTime.now())
+                .processingCompletedAt(LocalDateTime.now())
+                .isDraft(true)
+                .deleted(false)
+                .build();
+
+        List<FinancialStatementItem> items = manualTemplateService.buildManualTemplateItems(statement, accountingStandard);
+        FinancialStatement saved = statementRepository.save(statement);
+        for (FinancialStatementItem item : items) {
+            item.setFinancialStatement(saved);
+        }
+        itemRepository.saveAll(items);
+
+        log.info("Manual financial statement {} created by user {} with {} template items", saved.getId(), userId, items.size());
+
+        return FinancialStatementUploadResponse.builder()
+                .id(saved.getId())
+                .status(FinancialStatementStatus.REVIEWING_DATA)
+                .message("Đã tạo báo cáo nhập thủ công. Vui lòng nhập các chỉ số tài chính.")
+                .build();
+    }
+
+    @Override
+    @Transactional
     public FinancialStatementStatusResponse triggerExtraction(Long userId, Long statementId) {
         FinancialStatement statement = getOwnedStatement(userId, statementId);
+
+        if (MANUAL_ENTRY_CONTENT_TYPE.equals(statement.getContentType())) {
+            throw new InvalidStatementStatusException("Manual-entry statements have no source file and cannot be processed by OCR.");
+        }
+
+        if (entitlementService != null) {
+            entitlementService.reserve(userId, UsageFeature.OCR, statementId);
+        }
 
         statement.setProcessingStatus(FinancialStatementStatus.QUEUED);
         statement.setErrorMessage(null);
@@ -464,11 +548,17 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
             statement.setProcessingStatus(FinancialStatementStatus.CANCELLED);
             statement.setErrorMessage("Statement processing was cancelled by user.");
             FinancialStatement saved = statementRepository.save(statement);
+            if (entitlementService != null) {
+                entitlementService.refundQuietly(UsageFeature.OCR, statementId);
+            }
             return statementMapper.toStatusResponse(saved);
         } else if (currentStatus == FinancialStatementStatus.PROCESSING) {
             statement.setProcessingStatus(FinancialStatementStatus.CANCEL_REQUESTED);
             statement.setErrorMessage("Cancellation requested. Background OCR job will not persist results.");
             FinancialStatement saved = statementRepository.save(statement);
+            if (entitlementService != null) {
+                entitlementService.refundQuietly(UsageFeature.OCR, statementId);
+            }
             return statementMapper.toStatusResponse(saved);
         } else {
             throw new InvalidStatementStatusException("Cannot cancel statement in status: " + currentStatus

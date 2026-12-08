@@ -1,6 +1,7 @@
 package com.financial.modules.user.entity;
 
 import com.financial.modules.user.enums.AuthProvider;
+import com.financial.modules.user.enums.UserRole;
 import com.financial.modules.user.enums.UserStatus;
 import jakarta.persistence.*;
 import lombok.*;
@@ -48,6 +49,11 @@ public class User {
     private UserStatus status = UserStatus.ACTIVE;
 
     @Enumerated(EnumType.STRING)
+    @Column(name = "role", nullable = false, length = 20, columnDefinition = "varchar(20) not null default 'USER'")
+    @Builder.Default
+    private UserRole role = UserRole.USER;
+
+    @Enumerated(EnumType.STRING)
     @Column(name = "provider", nullable = false, length = 20)
     @Builder.Default
     private AuthProvider provider = AuthProvider.LOCAL;
@@ -64,6 +70,9 @@ public class User {
     public void prePersist() {
         if (this.status == null) {
             this.status = UserStatus.ACTIVE;
+        }
+        if (this.role == null) {
+            this.role = UserRole.USER;
         }
         if (this.provider == null) {
             this.provider = AuthProvider.LOCAL;

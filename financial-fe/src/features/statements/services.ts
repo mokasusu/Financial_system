@@ -40,6 +40,23 @@ export const statementService = {
     return response.data.data;
   },
 
+  /** Creates a free manual-entry statement (no file, no OCR) pre-filled with the standard indicator template. */
+  createManual: async (
+    loanApplicationId: number,
+    accountingStandard: string = "TT200",
+    period: string = "current"
+  ): Promise<StatementUploadResponse> => {
+    const response = await apiClient.post<ApiResponse<StatementUploadResponse>>(
+      "/api/financial-statements/manual",
+      null,
+      { params: { loanApplicationId, accountingStandard, period } }
+    );
+    if (!response.data.data) {
+      throw new Error(response.data.message || "Không thể tạo báo cáo nhập thủ công");
+    }
+    return response.data.data;
+  },
+
   extract: async (id: number): Promise<StatementStatusResponse> => {
     const response = await apiClient.post<ApiResponse<StatementStatusResponse>>(
       `/api/financial-statements/${id}/extract`

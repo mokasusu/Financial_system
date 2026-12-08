@@ -24,6 +24,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/users")
 @Tag(name = "2. User Management", description = "Endpoints for managing users in the Enterprise Health Assessment System")
 @SecurityRequirement(name = OpenApiConfig.SECURITY_SCHEME_NAME)
+@org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
 public class UserController {
 
     private final UserService userService;

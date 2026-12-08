@@ -7,6 +7,9 @@ import {
   Building2,
   SlidersHorizontal,
   LogOut,
+  CreditCard,
+  Users,
+  BarChart3,
 } from "lucide-react";
 import { useAuthStore } from "@/stores/auth-store";
 import { cn } from "@/lib/utils";
@@ -29,11 +32,38 @@ const navigationItems = [
     href: "/settings",
     icon: SlidersHorizontal,
   },
+  {
+    name: "Gói cước & Lượt dùng",
+    href: "/billing",
+    icon: CreditCard,
+  },
+];
+
+const adminNavigationItems = [
+  {
+    name: "Doanh thu",
+    href: "/admin/revenue",
+    icon: BarChart3,
+    badge: "Admin",
+  },
+  {
+    name: "Quản lý gói cước",
+    href: "/admin/plans",
+    icon: CreditCard,
+    badge: "Admin",
+  },
+  {
+    name: "Quản lý người dùng",
+    href: "/admin/users",
+    icon: Users,
+    badge: "Admin",
+  },
 ];
 
 export function Sidebar() {
   const pathname = usePathname();
   const user = useAuthStore((state) => state.user);
+  const items = user?.role === "ADMIN" ? [...navigationItems, ...adminNavigationItems] : navigationItems;
   const logout = useAuthStore((state) => state.logout);
 
   const handleLogout = () => {
@@ -66,7 +96,7 @@ export function Sidebar() {
           Phân hệ chức năng
         </div>
 
-        {navigationItems.map((item) => {
+        {items.map((item) => {
           const isActive =
             pathname === item.href ||
             (item.href !== "/dashboard" && pathname.startsWith(item.href));

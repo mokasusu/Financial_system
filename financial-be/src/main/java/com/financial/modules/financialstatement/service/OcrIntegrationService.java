@@ -1,5 +1,7 @@
 package com.financial.modules.financialstatement.service;
 
+import com.financial.modules.billing.enums.UsageFeature;
+import com.financial.modules.billing.service.EntitlementService;
 import com.financial.common.config.AsyncConfig;
 import com.financial.common.exception.OcrApiException;
 import com.financial.common.exception.OcrTimeoutException;
@@ -33,6 +35,9 @@ public class OcrIntegrationService {
     private final OcrApiClient ocrApiClient;
     private final FinancialIndicatorMappingService mappingService;
     private final SupabaseStorageService supabaseStorageService;
+
+    @Autowired(required = false)
+    private EntitlementService entitlementService;
 
     public OcrIntegrationService(
             FinancialStatementRepository statementRepository,
@@ -159,6 +164,9 @@ public class OcrIntegrationService {
 
             statementRepository.save(statement);
             log.info("Successfully completed OCR processing for statement ID: {}", statementId);
+            if (entitlementService != null) {
+                entitlementService.commitQuietly(UsageFeature.OCR, statementId);
+            }
 
         } catch (OcrTimeoutException ex) {
             log.error("OCR timeout encountered for statement ID {}: {}", statementId, ex.getMessage());
@@ -190,6 +198,9 @@ public class OcrIntegrationService {
 
     @Transactional
     public void updateFailureStatus(Long statementId, String errorCode, String errorMessage) {
+        if (entitlementService != null) {
+            entitlementService.refundQuietly(UsageFeature.OCR, statementId);
+        }
         FinancialStatement statement = statementRepository.findById(statementId).orElse(null);
         if (statement != null) {
             if (statement.getProcessingStatus() != FinancialStatementStatus.CANCELLED) {

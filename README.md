@@ -137,3 +137,17 @@ pytest tests/unit/
 - [Hướng dẫn Backend](financial-be/README.md)
 - [Hướng dẫn Frontend](financial-fe/README.md)
 - [Hướng dẫn OCR](OCR/README.md)
+
+## Thương mại hóa, Gói cước & Quản trị (Billing & Admin)
+
+- **Miễn phí:** Nhập thủ công chỉ số tài chính (`POST /api/financial-statements/manual`) và nhập nhận xét thủ công.
+- **Trả phí theo lượt:** OCR báo cáo tài chính (theo file), AI phân tích và Xuất tờ trình tín dụng.
+  - Người dùng mới được tặng **3 lượt OCR + 3 lượt AI** dùng thử một lần.
+  - Thứ tự trừ lượt: Quota gói cước đang hoạt động (không cộng dồn sang kỳ sau) → Lượt dùng thử → Lượt lẻ đã mua (không hết hạn) → Lượt admin cấp. Tự động hoàn lượt khi OCR/AI lỗi.
+- **Thanh toán VNPay QR giả lập:** Trang `/billing` và `/billing/checkout/[orderId]` hiển thị mã VietQR (mặc định MBBank `0376209131` - `NGUYEN VIET SU`). Khi `PAYMENT_MOCK=true`, người dùng có thể bấm nút **Thanh toán** để mô phỏng IPN thành công.
+- **Khu vực Admin** (chỉ vai trò `ADMIN`): `/admin/revenue` (doanh thu, biểu đồ, xuất CSV), `/admin/plans` (CRUD gói cước & gói lượt lẻ), `/admin/users` (phân quyền, khóa/mở, gán gói, cộng/trừ lượt có audit log).
+- **Biến môi trường bổ sung (`financial-be/.env`):**
+  - `ADMIN_EMAIL`, `ADMIN_PASSWORD` — tự tạo/nâng quyền tài khoản admin khi khởi động.
+  - `PAYMENT_MOCK=true`, `PAYMENT_BANK_CODE=MB`, `PAYMENT_BANK_ACCOUNT_NO=0376209131`, `PAYMENT_BANK_ACCOUNT_NAME=NGUYEN VIET SU`.
+  - `PAID_RATE_LIMIT_PER_MIN=12` — giới hạn số request/phút trên endpoint OCR/AI theo từng user.
+- **Migration SQL (MySQL 8+):** xem `financial-be/src/main/resources/db/migration/V20261208_01__monetization_billing_admin.sql`.
