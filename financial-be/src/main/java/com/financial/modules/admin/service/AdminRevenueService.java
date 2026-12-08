@@ -58,7 +58,7 @@ public class AdminRevenueService {
     public AdminRevenueSummaryResponse getSummary(String mockFilter, LocalDate fromDate, LocalDate toDate) {
         Boolean mock = parseMockFilter(mockFilter);
         LocalDateTime from = fromDate != null ? fromDate.atStartOfDay() : null;
-        LocalDateTime to = toDate != null ? toDate.atTime(LocalTime.MAX) : null;
+        LocalDateTime to = toDate != null ? toDate.plusDays(1).atStartOfDay() : null;
 
         List<PaymentOrder> paid = orderRepository.findPaidForRevenue(PaymentOrderStatus.PAID, mock, from, to);
 

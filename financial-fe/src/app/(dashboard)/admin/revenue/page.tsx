@@ -23,15 +23,21 @@ const money = (v: number) => new Intl.NumberFormat("vi-VN").format(v) + " đ";
 const fmt = (s?: string | null) => (s ? new Date(s).toLocaleString("vi-VN") : "—");
 const selectClass = "h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs";
 
+function toLocalIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 function isoDateDaysAgo(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() - days);
-  return d.toISOString().slice(0, 10);
+  return toLocalIsoDate(d);
 }
 
 function RevenueContent() {
-  const [mockFilter, setMockFilter] = useState<"ALL" | "MOCK" | "REAL">("ALL");
-  const [range, setRange] = useState<"30d" | "90d" | "all">("30d");
+  const [range, setRange] = useState<"30d" | "90d" | "all">("90d");
   const [chartMode, setChartMode] = useState<"daily" | "monthly">("daily");
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [page, setPage] = useState(0);
@@ -41,20 +47,20 @@ function RevenueContent() {
     if (range === "all") return {};
     return {
       from: isoDateDaysAgo(range === "30d" ? 30 : 90),
-      to: new Date().toISOString().slice(0, 10),
+      to: toLocalIsoDate(new Date()),
     };
   }, [range]);
 
   const { data: summary, isLoading } = useQuery({
-    queryKey: ["admin", "revenue", "summary", mockFilter, range],
-    queryFn: () => adminService.getRevenueSummary({ mockFilter, ...dateParams }),
+    queryKey: ["admin", "revenue", "summary", range],
+    queryFn: () => adminService.getRevenueSummary({ mockFilter: "ALL", ...dateParams }),
   });
 
   const { data: ordersPage } = useQuery({
-    queryKey: ["admin", "revenue", "orders", mockFilter, statusFilter, page],
+    queryKey: ["admin", "revenue", "orders", statusFilter, page],
     queryFn: () =>
       adminService.listRevenueOrders({
-        mockFilter,
+        mockFilter: "ALL",
         status: statusFilter || undefined,
         page,
         size: 15,
@@ -72,13 +78,13 @@ function RevenueContent() {
     try {
       setExporting(true);
       const blob = await adminService.exportRevenueCsv({
-        mockFilter,
+        mockFilter: "ALL",
         status: statusFilter || undefined,
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `revenue-orders-${mockFilter.toLowerCase()}.csv`;
+      a.download = "revenue-orders.csv";
       a.click();
       URL.revokeObjectURL(url);
     } finally {
@@ -96,18 +102,6 @@ function RevenueContent() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            className={selectClass}
-            value={mockFilter}
-            onChange={(e) => {
-              setPage(0);
-              setMockFilter(e.target.value as "ALL" | "MOCK" | "REAL");
-            }}
-          >
-            <option value="ALL">Nguồn: Tất cả</option>
-            <option value="MOCK">Chỉ giao dịch giả lập (Mock)</option>
-            <option value="REAL">Chỉ giao dịch thật</option>
-          </select>
           <select
             className={selectClass}
             value={range}
@@ -308,14 +302,13 @@ function RevenueContent() {
                 <th>Sản phẩm</th>
                 <th>Số tiền</th>
                 <th>Trạng thái</th>
-                <th>Loại</th>
                 <th>Thời gian</th>
               </tr>
             </thead>
             <tbody>
               {(ordersPage?.items ?? []).length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="p-4 text-slate-400">Không có giao dịch nào.</td>
+                  <td colSpan={6} className="p-4 text-slate-400">Không có giao dịch nào.</td>
                 </tr>
               ) : (
                 ordersPage!.items.map((o) => (
@@ -329,9 +322,6 @@ function RevenueContent() {
                     <td className="font-semibold">{money(o.amount)}</td>
                     <td>
                       <Badge variant={o.status === "PAID" ? "default" : "outline"}>{o.status}</Badge>
-                    </td>
-                    <td>
-                      <Badge variant="outline">{o.mock ? "Mock" : "Thật"}</Badge>
                     </td>
                     <td>{fmt(o.paidAt || o.createdAt)}</td>
                   </tr>

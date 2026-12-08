@@ -59,12 +59,6 @@ export default function BillingPage() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <div>
-        <h1 className="text-lg font-bold text-slate-900">Gói cước & Lượt sử dụng</h1>
-        <p className="text-xs text-slate-500">
-          Nhập thủ công chỉ số và nhận xét luôn miễn phí. Nâng cấp gói hoặc mua lượt lẻ để dùng OCR, AI phân tích và xuất tờ trình.
-        </p>
-      </div>
 
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700">

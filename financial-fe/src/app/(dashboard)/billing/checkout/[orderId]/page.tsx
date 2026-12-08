@@ -91,7 +91,7 @@ export default function BillingCheckoutPage({
               </CardTitle>
               <CardDescription className="text-xs">
                 Mã đơn: <span className="font-mono font-semibold text-slate-700">{order.txnRef}</span>
-                {order.mock && " · Chế độ thanh toán giả lập (không trừ tiền thật)"}
+                {order.mock}
               </CardDescription>
             </div>
             <Badge
@@ -196,9 +196,6 @@ export default function BillingCheckoutPage({
 
                 {order.mock && isPending && (
                   <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
-                    <p className="text-[11px] text-emerald-900">
-                      Hệ thống đang ở chế độ thanh toán giả lập. Bấm nút bên dưới để hoàn tất thanh toán ngay mà không cần chuyển khoản thật.
-                    </p>
                     <div className="flex flex-wrap gap-2">
                       <Button
                         className="flex-1 bg-[#006c49] text-white hover:bg-[#00563a]"
@@ -206,13 +203,6 @@ export default function BillingCheckoutPage({
                         onClick={() => pay.mutate(true)}
                       >
                         {pay.isPending ? "Đang xác nhận..." : "Thanh toán"}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        disabled={pay.isPending}
-                        onClick={() => pay.mutate(false)}
-                      >
-                        Giả lập thất bại
                       </Button>
                     </div>
                   </div>
