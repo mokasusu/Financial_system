@@ -91,21 +91,15 @@ class AdminUserServiceTest {
     }
 
     @Test
-    void assigningPlanCancelsExistingAndActivatesNew() {
+    void assigningPlanDelegatesToBillingServiceAndIsAudited() {
         Plan plan = Plan.builder().id(5L).code("PRO_MONTHLY").name("Pro").price(BigDecimal.TEN)
                 .billingCycle(BillingCycle.MONTHLY).build();
-        Subscription old = Subscription.builder().id(9L).userId(USER_ID).planCode("OLD").planName("Old")
-                .status(SubscriptionStatus.ACTIVE).startAt(LocalDateTime.now().minusDays(2))
-                .endAt(LocalDateTime.now().plusDays(10)).build();
-        Subscription created = Subscription.builder().id(10L).endAt(LocalDateTime.now().plusMonths(1)).build();
+        Subscription stacked = Subscription.builder().id(10L).endAt(LocalDateTime.now().plusMonths(1)).build();
         when(planRepository.findById(5L)).thenReturn(Optional.of(plan));
-        when(subscriptionRepository.findByUserIdAndStatus(USER_ID, SubscriptionStatus.ACTIVE)).thenReturn(List.of(old));
-        when(billingService.activatePlan(USER_ID, plan)).thenReturn(created);
+        when(billingService.activatePlan(USER_ID, plan)).thenReturn(stacked);
 
         service.assignPlan(USER_ID, 5L);
 
-        assertEquals(SubscriptionStatus.CANCELLED, old.getStatus());
-        assertFalse(old.getEndAt().isAfter(LocalDateTime.now()));
         verify(billingService).activatePlan(USER_ID, plan);
         verify(audit).record(eq("USER_ASSIGN_PLAN"), eq("USER"), eq(USER_ID), any());
     }

@@ -76,12 +76,30 @@ public class BillingService {
     }
 
     /**
-     * Starts a new subscription period for a plan (called once a payment is confirmed or by an admin).
-     * Quotas are snapshotted; previous unused quota is intentionally not carried over.
+     * Activates a plan for a user (called once a payment is confirmed or by an admin).
+     * If the user already has an active, non-expired subscription, the new plan stacks on top of it:
+     * both remaining quotas and the expiration date are extended.
      */
     @Transactional
     public Subscription activatePlan(Long userId, Plan plan) {
         LocalDateTime now = LocalDateTime.now();
+        List<Subscription> valid = subscriptionRepository.findValidForUpdate(userId, SubscriptionStatus.ACTIVE, now);
+        if (!valid.isEmpty()) {
+            Subscription current = valid.get(0);
+            LocalDateTime baseEnd = current.getEndAt().isAfter(now) ? current.getEndAt() : now;
+            LocalDateTime newEnd = plan.getBillingCycle() == BillingCycle.YEARLY
+                    ? baseEnd.plusYears(1) : baseEnd.plusMonths(1);
+
+            current.setPlanId(plan.getId());
+            current.setPlanCode(plan.getCode());
+            current.setPlanName(plan.getName());
+            current.setEndAt(newEnd);
+            current.setLimitOcr(current.getLimitOcr() + plan.getOcrQuota());
+            current.setLimitAi(current.getLimitAi() + plan.getAiQuota());
+            current.setLimitExport(current.getLimitExport() + plan.getExportQuota());
+            return subscriptionRepository.save(current);
+        }
+
         LocalDateTime end = plan.getBillingCycle() == BillingCycle.YEARLY ? now.plusYears(1) : now.plusMonths(1);
         return subscriptionRepository.save(Subscription.builder()
                 .userId(userId)

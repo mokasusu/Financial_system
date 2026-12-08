@@ -104,7 +104,7 @@ export default function BillingPage() {
 
       {/* Plans */}
       <div className="space-y-3">
-        <h2 className="text-sm font-bold text-slate-800">Gói cước định kỳ (không cộng dồn sang kỳ sau)</h2>
+        <h2 className="text-sm font-bold text-slate-800">Gói cước định kỳ (cộng dồn lượt và thời hạn khi mua thêm)</h2>
         {loadingCatalog ? (
           <div className="text-xs text-slate-400">Đang tải bảng giá...</div>
         ) : (

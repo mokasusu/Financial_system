@@ -94,13 +94,12 @@ public class AdminUserService {
         return toResponse(user);
     }
 
-    /** Replaces the user's current subscription (if any) with a fresh period of the given plan. */
+    /** Stacks the given plan onto the user's active subscription (or starts a new one if none is active). */
     @Transactional
     public AdminUserResponse assignPlan(Long userId, Long planId) {
         User user = getUser(userId);
         Plan plan = planRepository.findById(planId)
                 .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy gói cước ID: " + planId));
-        cancelActive(userId);
         Subscription sub = billingService.activatePlan(userId, plan);
         audit.record("USER_ASSIGN_PLAN", "USER", userId,
                 user.getEmail() + " -> " + plan.getCode() + " until " + sub.getEndAt());

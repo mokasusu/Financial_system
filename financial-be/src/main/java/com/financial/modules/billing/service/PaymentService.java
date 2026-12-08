@@ -225,16 +225,7 @@ public class PaymentService {
         if (order.getItemType() == OrderItemType.PLAN) {
             Plan plan = planRepository.findById(order.getItemId())
                     .orElseThrow(() -> new IllegalStateException("Plan missing for order " + order.getId()));
-            List<Subscription> active = subscriptionRepository
-                    .findByUserIdAndStatus(order.getUserId(), SubscriptionStatus.ACTIVE);
-            LocalDateTime now = LocalDateTime.now();
-            for (Subscription s : active) {
-                s.setStatus(SubscriptionStatus.CANCELLED);
-                if (s.getEndAt().isAfter(now)) {
-                    s.setEndAt(now);
-                }
-            }
-            subscriptionRepository.saveAll(active);
+            // Stacks quota and extends expiration if the user already has an active subscription.
             billingService.activatePlan(order.getUserId(), plan);
         } else {
             CreditPack pack = packRepository.findById(order.getItemId())
