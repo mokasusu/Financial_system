@@ -76,7 +76,9 @@ financial-be/target/
 # User-uploaded Financial Statements (PDFs, Images, OCR Crop Scans)
 financial-be/uploads/
 **/uploads/
-**/storage/
+/storage/
+financial-be/storage/
+OCR/storage/
 
 # ------------------------------------------------------------------------------
 # 5. Frontend: Next.js & Node.js (financial-fe)
