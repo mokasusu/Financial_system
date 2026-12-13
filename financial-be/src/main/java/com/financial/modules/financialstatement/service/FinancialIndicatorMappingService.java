@@ -142,7 +142,9 @@ public class FinancialIndicatorMappingService {
             }
             statement.setAccountingStandard(accountingStandard);
 
-            // Extract document metadata if available
+            // Extract document metadata if available (reset stale column labels before fresh OCR mapping)
+            statement.setCurrentPeriodLabel(null);
+            statement.setPreviousPeriodLabel(null);
             extractDocumentMetadata(statement, root);
 
             // Extract statements

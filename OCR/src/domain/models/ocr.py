@@ -45,6 +45,19 @@ class ExtractionStatus(str, Enum):
     FAILED = "failed"
 
 
+class PositionedToken(BaseModel):
+    """Một đơn vị từ/cụm văn bản kèm tọa độ hộp bao trên trang.
+
+    Dùng để dựng lưới cột bảng theo trục X mà vẫn bảo toàn ô trống.
+    """
+    text: str = Field(description="Nội dung văn bản của token")
+    x0: float = Field(description="Tọa độ X cạnh trái")
+    y0: float = Field(description="Tọa độ Y cạnh trên")
+    x1: float = Field(description="Tọa độ X cạnh phải")
+    y1: float = Field(description="Tọa độ Y cạnh dưới")
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0, description="Độ tin cậy nhận diện (0.0 - 1.0)")
+
+
 class LayoutRegion(BaseModel):
     """Vùng cấu trúc hình học (Layout Region) được phát hiện trên trang tài liệu.
 
@@ -109,6 +122,12 @@ class PageExtractionResult(BaseModel):
     )
     ocr_confidence: float = Field(default=0.0, ge=0.0, le=1.0, description="Độ tin cậy OCR trung bình của trang (0.0 - 1.0)")
     layout_regions: List[LayoutRegion] = Field(default_factory=list, description="Danh sách các vùng layout phát hiện trên trang")
+    tokens: List[PositionedToken] = Field(
+        default_factory=list,
+        description="Danh sách token văn bản kèm tọa độ hộp bao phục vụ dựng lưới cột bảng"
+    )
+    page_width: Optional[float] = Field(default=None, description="Chiều rộng trang theo hệ tọa độ của tokens (pt hoặc px)")
+    page_height: Optional[float] = Field(default=None, description="Chiều cao trang theo hệ tọa độ của tokens (pt hoặc px)")
     routing_reason: Optional[str] = Field(default=None, description="Lý do định tuyến trang")
     needs_review: bool = Field(default=False, description="Cờ đánh dấu trang cần người dùng rà soát")
     error_details: Optional[str] = Field(default=None, description="Chi tiết lỗi nếu trích xuất trang thất bại")

@@ -1,4 +1,4 @@
-﻿"""Lớp bao bọc PaddleOCR và PP-Structure cho trích xuất tài liệu tài chính Tiếng Việt.
+"""Lớp bao bọc PaddleOCR và PP-Structure cho trích xuất tài liệu tài chính Tiếng Việt.
 
 Cung cấp khả năng nhận dạng ký tự quang học (OCR), phân tích bố cục trang (layout detection),
 và cấu trúc bảng biểu kèm cơ chế lọc nhiễu thông minh (loại bỏ con dấu, logo, số trang đơn thuần,
@@ -45,7 +45,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from src.domain.models.ocr import LayoutRegion
+from src.domain.models.ocr import LayoutRegion, PositionedToken
 
 logger = logging.getLogger(__name__)
 
@@ -1004,6 +1004,42 @@ class PaddleOCREngine:
         Returns:
             Tuple[str, float, List[LayoutRegion]]: (Văn bản hợp nhất, Điểm tin cậy trung bình, Toàn bộ vùng bố cục).
         """
+        final_text, final_conf, regions, _, _ = self.ocr_with_layout_and_tokens(image_input)
+        return final_text, final_conf, regions
+
+    @staticmethod
+    def _items_to_positioned_tokens(
+        items_with_box: List[Tuple[Tuple[float, float, float, float], str, float]]
+    ) -> List[PositionedToken]:
+        """Chuyển danh sách hộp chữ OCR ((ymin, xmin, ymax, xmax), text, conf) sang PositionedToken."""
+        tokens: List[PositionedToken] = []
+        for box, txt, sc in items_with_box:
+            clean_txt = txt.strip()
+            if not clean_txt:
+                continue
+            ymin, xmin, ymax, xmax = box
+            tokens.append(
+                PositionedToken(
+                    text=clean_txt,
+                    x0=float(xmin),
+                    y0=float(ymin),
+                    x1=float(xmax),
+                    y1=float(ymax),
+                    confidence=max(0.0, min(1.0, float(sc))),
+                )
+            )
+        return tokens
+
+    def ocr_with_layout_and_tokens(
+        self,
+        image_input: Union[Path, str, np.ndarray, Image.Image],
+    ) -> Tuple[str, float, List[LayoutRegion], List[PositionedToken], Tuple[int, int]]:
+        """Thực thi OCR 1 lượt kèm bố cục và danh sách token có tọa độ đã loại bỏ vùng nhiễu.
+
+        Returns:
+            Tuple[str, float, List[LayoutRegion], List[PositionedToken], Tuple[int, int]]:
+                (Văn bản hợp nhất, Điểm tin cậy TB, Các vùng bố cục, Danh sách PositionedToken, (width, height)).
+        """
         img = self.to_bgr_array(image_input)
         h, w = img.shape[:2]
 
@@ -1021,7 +1057,7 @@ class PaddleOCREngine:
                 text=merged_text,
                 included=True,
             )
-            return merged_text, avg_conf, [fallback_region]
+            return merged_text, avg_conf, [fallback_region], self._items_to_positioned_tokens(items_with_box), (w, h)
 
         # BƯỚC 2: Phân tích bố cục ngữ nghĩa
         regions = self.analyze_layout(img)
@@ -1037,18 +1073,25 @@ class PaddleOCREngine:
                 text=merged_text,
                 included=True,
             )
-            return merged_text, avg_conf, [fallback_region]
+            return merged_text, avg_conf, [fallback_region], self._items_to_positioned_tokens(items_with_box), (w, h)
 
         # BƯỚC 3: Ghép nối không gian (Spatial Center-in-Box Matching)
         regions.sort(key=lambda r: (r.bbox[1], r.bbox[0]))
 
         assigned_indices = set()
+        excluded_indices = set()
         for region in regions:
+            rx1, ry1, rx2, ry2 = region.bbox
             if not region.included:
                 logger.debug("Filtered out noise region: %s at %s", region.region_type, region.bbox)
+                for idx, item in enumerate(items_with_box):
+                    box, _, _ = item
+                    ymin, xmin, ymax, xmax = box
+                    cx = (xmin + xmax) / 2.0
+                    cy = (ymin + ymax) / 2.0
+                    if rx1 <= cx <= rx2 and ry1 <= cy <= ry2:
+                        excluded_indices.add(idx)
                 continue
-
-            rx1, ry1, rx2, ry2 = region.bbox
 
             # Nếu vùng đã có văn bản cấu trúc hoặc HTML từ động cơ bảng, bảo lưu nó
             if region.text.strip() or (region.html and region.html.strip()):
@@ -1070,8 +1113,12 @@ class PaddleOCREngine:
                 region.text = "\n".join(r_texts)
                 region.confidence = round(float(np.mean(r_scores)), 4) if r_scores else 0.9
 
-        # Xử lý các mục văn bản còn sót không lọt vào vùng nhận diện nào
-        leftover_items = [item for idx, item in enumerate(items_with_box) if idx not in assigned_indices]
+        # Xử lý các mục văn bản còn sót không lọt vào vùng nhận diện nào (không tính vùng đã bị lọc nhiễu)
+        leftover_items = [
+            item
+            for idx, item in enumerate(items_with_box)
+            if idx not in assigned_indices and idx not in excluded_indices
+        ]
         if leftover_items:
             leftover_texts, leftover_scores = self._cluster_boxes_into_lines(leftover_items)
             if leftover_texts:
@@ -1102,6 +1149,8 @@ class PaddleOCREngine:
 
         final_text = "\n\n".join(content_parts) if content_parts else merged_text
         final_conf = round(float(np.mean(confidences)), 4) if confidences else avg_conf
+        kept_items = [item for idx, item in enumerate(items_with_box) if idx not in excluded_indices]
+        tokens = self._items_to_positioned_tokens(kept_items)
 
-        return final_text, final_conf, regions
+        return final_text, final_conf, regions, tokens, (w, h)
 

@@ -9,7 +9,7 @@ import { industryService } from "@/features/industry/services";
 import { statementService } from "@/features/statements/services";
 import { useLoanApplicationStore } from "@/stores/loan-application-store";
 import { useStatementStore } from "@/stores/statement-store";
-import { formatFinancialAmount } from "@/lib/utils";
+import { formatFinancialAmount, parseFinancialAmountInput } from "@/lib/utils";
 import type {
   LoanApplication,
   LoanApplicationRequest,
@@ -906,19 +906,20 @@ function LoanApplicationsContent() {
                       type="text"
                       inputMode="numeric"
                       placeholder="VD: 15,000,000,000"
-                      value={
-                        isRequestedAmountFocused
-                          ? formData.requestedAmount ?? ""
-                          : formatFinancialAmount(formData.requestedAmount)
-                      }
+                      value={formatFinancialAmount(formData.requestedAmount)}
                       onFocus={() => setIsRequestedAmountFocused(true)}
                       onBlur={() => setIsRequestedAmountFocused(false)}
                       onChange={(e) => {
-                        const digits = e.target.value.replace(/\D/g, "");
-                        setFormData({
-                          ...formData,
-                          requestedAmount: digits ? Number(digits) : undefined,
+                        const parsed = parseFinancialAmountInput(e.target.value, {
+                          allowNegative: false,
                         });
+                        if (parsed.valid) {
+                          setFormData({
+                            ...formData,
+                            requestedAmount:
+                              parsed.value !== null ? Math.round(parsed.value) : undefined,
+                          });
+                        }
                       }}
                       className="h-9 text-xs font-mono"
                     />

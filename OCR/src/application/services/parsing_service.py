@@ -24,12 +24,21 @@ from src.domain.accounting.canonical import (
     INCOME_STATEMENT_CANONICAL,
     GENERIC_FINANCIAL_WORDS,
 )
+from src.domain.accounting.cell_classifier import (
+    CellValueClassifier,
+    ResolvedRow,
+    TableValueProfile,
+)
 from src.domain.accounting.lexicon import FinancialLexiconCorrector
 from src.domain.accounting.metadata_extractor import (
     StatementMetadataExtractor,
     TableColumnSchema,
 )
 from src.domain.accounting.normalizer import AccountingNumberNormalizer, NumberStatus
+from src.domain.accounting.table_grid import (
+    SpatialTableGridBuilder,
+    TableGridResult,
+)
 from src.domain.models.bctc import (
     AccountingStandard,
     BalanceSheet,
@@ -45,6 +54,7 @@ from src.domain.models.line_item import (
 from src.domain.models.ocr import (
     DocumentExtractionResult,
     PageExtractionResult,
+    PositionedToken,
 )
 
 logger = logging.getLogger(__name__)
@@ -150,13 +160,15 @@ class FinancialStatementParser:
             FinancialReport: Báo cáo tài chính chứa Bảng cân đối kế toán và Báo cáo kết quả kinh doanh.
         """
         doc_name: str = source_name or "Financial Document"
-        # Danh sách các trang cần xử lý dưới dạng tuple (số trang, nội dung text, danh sách bảng)
-        pages_to_process: List[Tuple[int, str, List[List[List[Optional[str]]]]]] = []
+        # Danh sách các trang cần xử lý: (số trang, text, tables, tokens có tọa độ, chiều rộng trang)
+        pages_to_process: List[
+            Tuple[int, str, List[List[List[Optional[str]]]], List[PositionedToken], Optional[float]]
+        ] = []
 
         if isinstance(document_input, DocumentExtractionResult):
             doc_name = document_input.source_name
             for p in document_input.pages:
-                pages_to_process.append((p.page_number, p.text, p.tables))
+                pages_to_process.append((p.page_number, p.text, p.tables, p.tokens, p.page_width))
         elif isinstance(document_input, str):
             # Kiểm tra nếu chuỗi văn bản chứa phân cách trang chuẩn dạng ===== PAGE \d+ =====
             if re.search(r"=====\s*PAGE\s+\d+\s*=====", document_input):
@@ -165,12 +177,12 @@ class FinancialStatementParser:
                 for i in range(1, len(splits), 2):
                     p_num = int(splits[i])
                     p_text = splits[i + 1]
-                    pages_to_process.append((p_num, p_text, []))
+                    pages_to_process.append((p_num, p_text, [], [], None))
             else:
-                pages_to_process.append((1, document_input, []))
+                pages_to_process.append((1, document_input, [], [], None))
         elif isinstance(document_input, list):
             for p in document_input:
-                pages_to_process.append((p.page_number, p.text, p.tables))
+                pages_to_process.append((p.page_number, p.text, p.tables, p.tokens, p.page_width))
 
         balance_sheet = BalanceSheet()
         income_statement = IncomeStatement()
@@ -178,7 +190,7 @@ class FinancialStatementParser:
         _CURRENT_CASH_FLOW.set(cash_flow)
 
         # Bước 1: Trích xuất siêu dữ liệu toàn văn (đơn vị tính, năm tài chính, tên công ty, ngày tháng)
-        full_text: str = "\n".join(text for _, text, _ in pages_to_process)
+        full_text: str = "\n".join(text for _, text, _, _, _ in pages_to_process)
         detected_unit: str = self._detect_unit(full_text)
         company_name: Optional[str] = self._detect_company_name(full_text)
         detected_as_of_date, detected_year = self._detect_as_of_date(full_text)
@@ -200,7 +212,7 @@ class FinancialStatementParser:
         current_context: str = "unknown"
         column_schemas: Dict[str, TableColumnSchema] = {}
 
-        for page_num, text, tables in pages_to_process:
+        for page_num, text, tables, tokens, page_width in pages_to_process:
             page_context = self._detect_statement_type(text)
             if page_context != "unknown":
                 current_context = page_context
@@ -236,16 +248,45 @@ class FinancialStatementParser:
                         column_schemas=column_schemas,
                     )
 
-            # Phương pháp B: Xử lý dòng văn bản thuần hoặc các thẻ HTML <table> trong text
-            self._parse_text_lines_or_html(
-                text=text,
-                page_num=page_num,
-                context=current_context,
-                unit=detected_unit,
-                bs=balance_sheet,
-                is_=income_statement,
-                column_schemas=column_schemas,
-            )
+            # Phương pháp B (Ưu tiên 2): Dựng lưới tọa độ X nếu trang có PositionedToken (Native/OCR/Hybrid)
+            used_spatial_grid = False
+            if tokens and current_context != "notes" and not tables and "<tr" not in text.lower():
+                grid_result = SpatialTableGridBuilder.build(
+                    tokens=tokens,
+                    context=current_context,
+                    page_width=page_width,
+                    inherited_schema=column_schemas.get(current_context),
+                )
+                if grid_result.is_reliable and grid_result.schema is not None:
+                    self._apply_detected_schema(
+                        schema=grid_result.schema,
+                        context=current_context,
+                        bs=balance_sheet,
+                        is_=income_statement,
+                        column_schemas=column_schemas,
+                    )
+                    extracted_count = self._parse_spatial_grid(
+                        grid_result=grid_result,
+                        page_num=page_num,
+                        context=current_context,
+                        unit=detected_unit,
+                        bs=balance_sheet,
+                        is_=income_statement,
+                    )
+                    if extracted_count > 0:
+                        used_spatial_grid = True
+
+            # Phương pháp C (Fallback): Xử lý dòng văn bản thuần hoặc HTML <table> (kết hợp CellValueClassifier)
+            if not used_spatial_grid:
+                self._parse_text_lines_or_html(
+                    text=text,
+                    page_num=page_num,
+                    context=current_context,
+                    unit=detected_unit,
+                    bs=balance_sheet,
+                    is_=income_statement,
+                    column_schemas=column_schemas,
+                )
 
         # Bước 3: Hoàn thiện thông tin ngày báo cáo và niên độ tài chính
         final_as_of: Optional[str] = balance_sheet.as_of_date or detected_as_of_date
@@ -334,6 +375,11 @@ class FinancialStatementParser:
             if not cell_str:
                 continue
 
+            # Không tách nhỏ các ô đã xác định chắc chắn là tham chiếu thuyết minh (VD: '5, 6', 'TM 5', 'V.1, V.2')
+            if CellValueClassifier.is_explicit_note_reference(cell_str):
+                expanded.append(cell_str)
+                continue
+
             # Ô toàn số tiền bị lẫn ký tự '=' do nhiễu OCR: bỏ '=' để tách số
             if "=" in cell_str and "+" not in cell_str and re.search(r"\d{1,3}(?:[.,]\d{3}){2,}", cell_str):
                 cell_str = cell_str.replace("=", " ")
@@ -373,6 +419,35 @@ class FinancialStatementParser:
                 cells.append("")
         return cells
 
+    def _apply_detected_schema(
+        self,
+        schema: TableColumnSchema,
+        context: str,
+        bs: BalanceSheet,
+        is_: IncomeStatement,
+        column_schemas: Dict[str, TableColumnSchema],
+    ) -> None:
+        """Lưu sơ đồ cột đã phát hiện và cập nhật tiêu đề kỳ báo cáo tương ứng."""
+        existing = column_schemas.get(context)
+        if existing is not None and not existing.has_period_columns() and schema.has_period_columns():
+            merged = existing.merge_with(schema)
+        elif schema.has_period_columns() or existing is None:
+            merged = schema
+        else:
+            merged = existing
+
+        column_schemas[context] = merged
+
+        if merged.current_header:
+            if context == "balance_sheet" and not bs.current_period_name:
+                bs.current_period_name = merged.current_header
+                bs.previous_period_name = merged.previous_header
+                if not bs.as_of_date and re.fullmatch(r"\d{2}/\d{2}/\d{4}", merged.current_header):
+                    bs.as_of_date = merged.current_header
+            elif context == "income_statement" and not is_.current_period_name:
+                is_.current_period_name = merged.current_header
+                is_.previous_period_name = merged.previous_header
+
     def _update_column_schema(
         self,
         row_cells: List[str],
@@ -390,27 +465,114 @@ class FinancialStatementParser:
         if detected is None:
             return False
 
-        existing = column_schemas.get(context)
-        if existing is not None and not existing.has_period_columns() and detected.has_period_columns():
-            schema = existing.merge_with(detected)
-        elif detected.has_period_columns() or existing is None:
-            schema = detected
-        else:
-            schema = existing
-
-        column_schemas[context] = schema
-
-        if schema.current_header:
-            if context == "balance_sheet" and not bs.current_period_name:
-                bs.current_period_name = schema.current_header
-                bs.previous_period_name = schema.previous_header
-                if not bs.as_of_date and re.fullmatch(r"\d{2}/\d{2}/\d{4}", schema.current_header):
-                    bs.as_of_date = schema.current_header
-            elif context == "income_statement" and not is_.current_period_name:
-                is_.current_period_name = schema.current_header
-                is_.previous_period_name = schema.previous_header
-
+        self._apply_detected_schema(detected, context, bs, is_, column_schemas)
         return True
+
+    @staticmethod
+    def _is_likely_bilingual_subtitle(text: str, prev_row_had_data: bool) -> bool:
+        """Nhận diện dòng phụ đề tiếng Anh (song ngữ) ngay dưới dòng dữ liệu tiếng Việt."""
+        if not prev_row_had_data:
+            return False
+        clean = text.strip()
+        if not clean or len(clean) > 120:
+            return False
+        # Không có dấu tiếng Việt (thuần ASCII) và chứa chữ cái tiếng Anh
+        has_vi_accents = clean.lower() != AccountingNumberNormalizer.strip_accents(clean)
+        if has_vi_accents:
+            return False
+        return bool(re.search(r"[A-Za-z]{3,}", clean))
+
+    def _parse_spatial_grid(
+        self,
+        grid_result: TableGridResult,
+        page_num: int,
+        context: str,
+        unit: str,
+        bs: BalanceSheet,
+        is_: IncomeStatement,
+    ) -> int:
+        """Phân tích ma trận lưới tọa độ X (Tầng 1) qua bộ phân loại ngữ nghĩa giá trị (Tầng 2).
+
+        Returns:
+            int: Số dòng chỉ tiêu đã trích xuất thành công từ lưới.
+        """
+        schema = grid_result.schema
+        if schema is None or not grid_result.rows:
+            return 0
+
+        standard = _CURRENT_STANDARD.get()
+        data_rows = [r for r in grid_result.rows if not r.is_header and not r.is_col_index_row]
+        profile = TableValueProfile.from_rows(
+            rows=[r.texts() for r in data_rows],
+            unit=unit,
+            schema=schema,
+        )
+
+        extracted_count = 0
+        pending_label = ""
+        prev_row_had_data = False
+
+        for row in data_rows:
+            resolved = CellValueClassifier.resolve_grid_row(
+                row=row,
+                schema=schema,
+                profile=profile,
+                context=context,
+                standard=standard,
+                decimal_convention=self.decimal_convention,
+            )
+
+            if resolved is None:
+                # Kiểm tra dòng chỉ chứa nhãn bị xuống dòng (không có số tiền ở cột kỳ)
+                lbl_text = (
+                    row.cells[schema.label_col].text.strip()
+                    if (schema.label_col is not None and schema.label_col < len(row.cells))
+                    else ""
+                )
+                other_non_empty = any(
+                    c.text.strip() for idx, c in enumerate(row.cells) if idx != schema.label_col
+                )
+                if (
+                    lbl_text
+                    and not other_non_empty
+                    and len(lbl_text) < 120
+                    and not re.search(r"BÁO CÁO|BẢNG CÂN ĐỐI|MẪU SỐ|NGÀY \d|ĐƠN VỊ TÍNH|Trang \d", lbl_text, re.I)
+                ):
+                    if not self._is_likely_bilingual_subtitle(lbl_text, prev_row_had_data):
+                        pending_label = f"{pending_label} {lbl_text}".strip() if pending_label else lbl_text
+                else:
+                    pending_label = ""
+                prev_row_had_data = False
+                continue
+
+            raw_label = resolved.raw_label
+            if pending_label:
+                raw_label = f"{pending_label} {raw_label}".strip()
+                pending_label = ""
+
+            if not raw_label or raw_label.lower() in {"chỉ tiêu", "chi tieu", "tài sản", "nguồn vốn", "mã số"}:
+                prev_row_had_data = False
+                continue
+
+            self._finalize_and_store_item(
+                raw_label=raw_label,
+                item_code=resolved.item_code,
+                cur_val=resolved.current_value,
+                prev_val=resolved.previous_value,
+                unit=unit,
+                page_num=page_num,
+                context=context,
+                bs=bs,
+                is_=is_,
+                ocr_confidence=resolved.ocr_confidence,
+                is_ambiguous=resolved.is_ambiguous,
+                confidence_penalty=resolved.confidence_penalty,
+                extra_warnings=resolved.warnings,
+            )
+            extracted_count += 1
+            prev_row_had_data = True
+
+        return extracted_count
 
     def _parse_text_lines_or_html(
         self,
@@ -438,10 +600,10 @@ class FinancialStatementParser:
         # 1. Kiểm tra cấu trúc hàng bảng HTML: <tr><td>...</td></tr>
         tr_matches = re.findall(r"<tr[^>]*>(.*?)</tr>", text, flags=re.IGNORECASE | re.DOTALL)
         if tr_matches:
-            for tr_content in tr_matches:
-                clean_tds = self._extract_html_row_cells(tr_content)
-                if not any(clean_tds):
-                    continue
+            html_rows = [self._extract_html_row_cells(tr_content) for tr_content in tr_matches]
+            html_rows = [r for r in html_rows if any(r)]
+            profile = TableValueProfile.from_rows(html_rows, unit=unit, schema=schemas.get(context))
+            for clean_tds in html_rows:
                 if self._update_column_schema(clean_tds, context, bs, is_, schemas):
                     continue
                 self._process_row_tokens(
@@ -453,31 +615,42 @@ class FinancialStatementParser:
                     is_,
                     schema=schemas.get(context),
                     is_structured=True,
+                    profile=profile,
                 )
             return
 
         # 2. Xử lý các dòng văn bản phân cách bởi khoảng trắng hoặc tab
         lines = text.splitlines()
-        pending_label: str = ""
-        for line in lines:
-            line = line.strip()
+        tokenized_lines: List[Tuple[str, List[str], List[str]]] = []
+        for raw_line in lines:
+            line = raw_line.strip()
             if not line:
                 continue
-
             tokens = [t.strip() for t in re.split(r"\t+|\s{2,}", line) if t.strip()]
             if not tokens:
                 continue
+            expanded = self._expand_cell_tokens(tokens)
+            tokenized_lines.append((line, tokens, expanded))
 
+        profile = TableValueProfile.from_rows(
+            [exp for _, _, exp in tokenized_lines],
+            unit=unit,
+            schema=schemas.get(context),
+        )
+
+        pending_label: str = ""
+        prev_row_had_data: bool = False
+        for line, tokens, expanded_tokens in tokenized_lines:
             # Kiểm tra dòng tiêu đề cột bảng trước khi tách token (giữ nguyên cụm như 'Số cuối năm')
             if self._update_column_schema(tokens, context, bs, is_, schemas):
                 pending_label = ""
+                prev_row_had_data = False
                 continue
-
-            expanded_tokens = self._expand_cell_tokens(tokens)
 
             # Kiểm tra lại trên expanded_tokens đề phòng tiêu đề bị dính vào cùng 1 ô
             if expanded_tokens != tokens and self._update_column_schema(expanded_tokens, context, bs, is_, schemas):
                 pending_label = ""
+                prev_row_had_data = False
                 continue
 
             # Kiểm tra dòng có chứa số liệu tài chính không (kiểm tra tất cả cột để hỗ trợ đảo vị trí cột)
@@ -485,6 +658,8 @@ class FinancialStatementParser:
             for idx, tok in enumerate(expanded_tokens):
                 # Bỏ qua số thứ tự đơn lẻ ở đầu dòng nếu chỉ có 1 token
                 if idx == 0 and len(expanded_tokens) == 1:
+                    continue
+                if CellValueClassifier.is_note_reference(tok, profile=profile):
                     continue
                 res = AccountingNumberNormalizer.parse(
                     tok, decimal_convention=self.decimal_convention, unit=unit
@@ -498,20 +673,24 @@ class FinancialStatementParser:
 
             if not has_numbers:
                 # Dòng tên chỉ tiêu bị xuống dòng (ví dụ: "Dự phòng giảm giá chứng khoán...")
-                if len(line) < 120 and not re.search(
-                    r"BÁO CÁO|BẢNG CÂN ĐỐI|MẪU SỐ|NGÀY \d|ĐƠN VỊ TÍNH|Trang \d", line, re.I
+                if (
+                    len(line) < 120
+                    and not re.search(r"BÁO CÁO|BẢNG CÂN ĐỐI|MẪU SỐ|NGÀY \d|ĐƠN VỊ TÍNH|Trang \d", line, re.I)
+                    and not self._is_likely_bilingual_subtitle(line, prev_row_had_data)
                 ):
                     pending_label = line
                 else:
                     pending_label = ""
+                prev_row_had_data = False
                 continue
 
             # Nối nhãn bị ngắt từ dòng trước vào đúng cột nhãn hiện tại
             if pending_label:
                 active_schema = schemas.get(context)
-                l_idx = self._find_label_index(expanded_tokens, active_schema, unit)
+                l_idx = self._find_label_index(expanded_tokens, active_schema, unit, profile=profile)
                 if l_idx is None:
                     l_idx = 0
+                expanded_tokens = list(expanded_tokens)
                 expanded_tokens[l_idx] = f"{pending_label} {expanded_tokens[l_idx]}".strip()
                 pending_label = ""
 
@@ -525,7 +704,9 @@ class FinancialStatementParser:
                     is_,
                     schema=schemas.get(context),
                     is_structured=False,
+                    profile=profile,
                 )
+                prev_row_had_data = True
 
     def _parse_raw_table(
         self,
@@ -549,13 +730,17 @@ class FinancialStatementParser:
             column_schemas (Optional[Dict[str, TableColumnSchema]]): Bộ nhớ sơ đồ cột động theo ngữ cảnh.
         """
         schemas = column_schemas if column_schemas is not None else {}
+        clean_rows: List[List[str]] = []
         for row in table:
             if not row:
                 continue
             clean_row = [str(cell).strip() if cell is not None else "" for cell in row]
-            if not any(clean_row):
-                continue
+            if any(clean_row):
+                clean_rows.append(clean_row)
 
+        profile = TableValueProfile.from_rows(clean_rows, unit=unit, schema=schemas.get(context))
+
+        for clean_row in clean_rows:
             if self._update_column_schema(clean_row, context, bs, is_, schemas):
                 continue
 
@@ -568,24 +753,24 @@ class FinancialStatementParser:
                 is_,
                 schema=schemas.get(context),
                 is_structured=True,
+                profile=profile,
             )
 
     @staticmethod
-    def _is_note_reference(text: str) -> bool:
-        """Kiểm tra chuỗi có phải tham chiếu thuyết minh (VD: V.1, VI.3(a), 5.1) không."""
-        t = text.strip()
-        if not t:
-            return False
-        return bool(
-            re.fullmatch(r"[IVXLCDM]+\.\d+[a-z0-9().\-]*", t, re.I)
-            or re.fullmatch(r"TM\s*\d+.*", t, re.I)
-        )
+    def _is_note_reference(
+        text: str,
+        profile: Optional[TableValueProfile] = None,
+        in_note_col: bool = False,
+    ) -> bool:
+        """Kiểm tra chuỗi có phải tham chiếu thuyết minh (VD: V.1, VI.3(a), 4.1, 5.2a, TM 5) không."""
+        return CellValueClassifier.is_note_reference(text, profile=profile, in_note_col=in_note_col)
 
     def _find_label_index(
         self,
         row_cells: List[str],
         schema: Optional[TableColumnSchema],
         unit: str,
+        profile: Optional[TableValueProfile] = None,
     ) -> Optional[int]:
         """Xác định chỉ số cột chứa tên chỉ tiêu bất kể vị trí cột trong dòng."""
         if not row_cells:
@@ -599,7 +784,7 @@ class FinancialStatementParser:
             and len(row_cells) == schema.num_cols
         ):
             cand = row_cells[schema.label_col].strip()
-            if cand and re.search(r"[A-Za-zÀ-ỹ]{2,}", cand) and not self._is_note_reference(cand):
+            if cand and re.search(r"[A-Za-zÀ-ỹ]{2,}", cand) and not self._is_note_reference(cand, profile=profile):
                 return schema.label_col
 
         # Tìm các ô ứng viên là nhãn chữ (không phải số, không phải mã số 2-3 chữ số, không phải thuyết minh)
@@ -610,7 +795,7 @@ class FinancialStatementParser:
                 continue
             if re.fullmatch(r"\d{1,3}[a-z]?", c, re.I):
                 continue
-            if self._is_note_reference(c):
+            if self._is_note_reference(c, profile=profile):
                 continue
             if re.fullmatch(r"(\d{2,3}[a-z]?)\s+[IVXLCDM]+\.\d+.*", c, re.I):
                 continue
@@ -672,24 +857,15 @@ class FinancialStatementParser:
         is_: IncomeStatement,
         schema: Optional[TableColumnSchema] = None,
         is_structured: bool = False,
+        profile: Optional[TableValueProfile] = None,
     ) -> None:
         """Phân tích các token của một dòng để nhận diện nhãn chỉ tiêu, mã số và giá trị số.
 
         Hỗ trợ 2 chế độ:
         1. Bảng có cấu trúc (pdfplumber/HTML) khớp sơ đồ cột động: đọc chính xác theo chỉ số cột
-           (bảo toàn ô trống, không bị trôi số kỳ trước sang kỳ hiện tại).
-        2. Dòng văn bản OCR/tab hoặc hàng không khớp số cột: trích xuất theo vai trò token và
-           ánh xạ đúng thứ tự kỳ hiện tại / kỳ trước từ sơ đồ cột động.
-
-        Args:
-            row_cells (List[str]): Các ô của dòng.
-            page_num (int): Số thứ tự trang.
-            context (str): Ngữ cảnh loại báo cáo.
-            unit (str): Đơn vị tính tiền tệ.
-            bs (BalanceSheet): Bảng cân đối kế toán.
-            is_ (IncomeStatement): Báo cáo kết quả kinh doanh.
-            schema (Optional[TableColumnSchema]): Sơ đồ vị trí cột động nếu đã nhận diện từ header.
-            is_structured (bool): True nếu đầu vào đến từ ma trận bảng có giữ nguyên ô trống.
+           (bảo toàn ô trống, không bị trôi số kỳ trước sang kỳ hiện tại) kết hợp kiểm tra ngữ nghĩa.
+        2. Dòng văn bản OCR/tab hoặc hàng không khớp số cột: phân loại vai trò token qua
+           CellValueClassifier (chống nhầm thuyết minh thành mã số/tiền) và ánh xạ đúng thứ tự kỳ.
         """
         if not row_cells or len(row_cells) < 2:
             return
@@ -698,11 +874,16 @@ class FinancialStatementParser:
         if context == "notes":
             return
 
+        standard = _CURRENT_STANDARD.get()
+        eff_profile = profile or TableValueProfile.from_rows([row_cells], unit=unit, schema=schema)
+
         raw_label: str = ""
         item_code: Optional[str] = None
         cur_val: Optional[Decimal] = None
         prev_val: Optional[Decimal] = None
         used_structured_schema = False
+        is_ambiguous = False
+        extra_warnings: List[str] = []
 
         # Chế độ 1: Bảng có cấu trúc với sơ đồ cột chính xác (giữ nguyên ô trống)
         if is_structured and schema is not None and schema.current_col is not None:
@@ -720,28 +901,35 @@ class FinancialStatementParser:
 
                 if not merged_in_single_cell:
                     if cur_cell:
-                        cur_res = AccountingNumberNormalizer.parse(
-                            cur_cell, decimal_convention=self.decimal_convention, unit=unit
+                        cur_val, cw, ca = CellValueClassifier._parse_amount_cell(
+                            cur_cell, "kỳ hiện tại", eff_profile, self.decimal_convention
                         )
-                        if cur_res.is_valid and cur_res.value is not None:
-                            cur_val = cur_res.value
+                        extra_warnings.extend(cw)
+                        is_ambiguous = is_ambiguous or ca
                     if prev_cell:
-                        prev_res = AccountingNumberNormalizer.parse(
-                            prev_cell, decimal_convention=self.decimal_convention, unit=unit
+                        prev_val, pw, pa = CellValueClassifier._parse_amount_cell(
+                            prev_cell, "kỳ trước", eff_profile, self.decimal_convention
                         )
-                        if prev_res.is_valid and prev_res.value is not None:
-                            prev_val = prev_res.value
+                        extra_warnings.extend(pw)
+                        is_ambiguous = is_ambiguous or pa
 
                     if cur_val is not None or prev_val is not None:
                         used_structured_schema = True
                         if schema.label_col is not None and row_cells[schema.label_col].strip():
                             raw_label = row_cells[schema.label_col].strip()
                         else:
-                            l_idx = self._find_label_index(row_cells, schema, unit)
+                            l_idx = self._find_label_index(row_cells, schema, unit, profile=eff_profile)
                             raw_label = row_cells[l_idx].strip() if l_idx is not None else ""
 
                         if schema.code_col is not None:
-                            item_code = self._extract_code_from_cell(row_cells[schema.code_col])
+                            raw_code = row_cells[schema.code_col].strip()
+                            if raw_code and not CellValueClassifier.is_explicit_note_reference(raw_code):
+                                cand_code = self._extract_code_from_cell(raw_code)
+                                if cand_code and not (
+                                    not CellValueClassifier.is_valid_item_code(cand_code, context, standard)
+                                    and re.fullmatch(r"[1-9]\d?", cand_code)
+                                ):
+                                    item_code = cand_code
 
         # Chế độ 2: Phân tích theo token (OCR, văn bản phân cách tab, hoặc bảng chưa có sơ đồ cột khớp)
         if not used_structured_schema:
@@ -749,7 +937,7 @@ class FinancialStatementParser:
             if not expanded_cells or len(expanded_cells) < 2:
                 return
 
-            label_idx = self._find_label_index(expanded_cells, schema, unit)
+            label_idx = self._find_label_index(expanded_cells, schema, unit, profile=eff_profile)
             if label_idx is None:
                 return
 
@@ -765,54 +953,20 @@ class FinancialStatementParser:
                 and schema.code_col is None
             )
 
-            number_values: List[Decimal] = []
-            for idx, cell in enumerate(expanded_cells):
-                if idx == label_idx:
-                    continue
-                if (
-                    schema is not None
-                    and schema.stt_col is not None
-                    and idx == schema.stt_col
-                    and len(expanded_cells) == schema.num_cols
-                ):
-                    continue
-                cell_clean = cell.strip()
-                if not cell_clean:
-                    continue
-
-                # Bỏ qua ký hiệu đầu mục ngắn ở cột 0 (VD: 'A', 'I', '1.') khi nhãn ở cột 1,
-                # NHƯNG giữ lại nếu cột 0 là mã số chỉ tiêu BCTC (VD: '100', '01', '270')
-                if (
-                    label_idx == 1
-                    and idx == 0
-                    and not re.fullmatch(r"\d{2,3}[a-z]?", cell_clean, re.I)
-                ):
-                    norm_first = AccountingNumberNormalizer.parse(
-                        cell_clean, decimal_convention=self.decimal_convention, unit=unit
-                    )
-                    if not norm_first.is_valid:
-                        continue
-
-                # Kiểm tra ô là mã số chỉ tiêu độc lập (ví dụ: "100", "110", "01", "420a")
-                if allow_code_detection and re.fullmatch(r"\d{2,3}[a-z]?", cell_clean, re.I) and item_code is None:
-                    item_code = cell_clean
-                    continue
-
-                # Kiểm tra ô chứa mã số kèm theo ghi chú thuyết minh (ví dụ: "121 V.4(a)")
-                code_prefix_match = re.fullmatch(r"(\d{2,3}[a-z]?)\s+([A-Za-z0-9_(). -]+)", cell_clean, re.I)
-                if allow_code_detection and code_prefix_match and item_code is None:
-                    item_code = code_prefix_match.group(1)
-                    continue
-
-                # Bỏ qua các ô tham chiếu thuyết minh (ví dụ: 'VI.1.', 'V.3.')
-                if self._is_note_reference(cell_clean):
-                    continue
-
-                norm_res = AccountingNumberNormalizer.parse(
-                    cell_clean, decimal_convention=self.decimal_convention, unit=unit
+            item_code, _, number_values, is_ambiguous, cls_warnings = (
+                CellValueClassifier.classify_non_label_tokens(
+                    expanded_cells=expanded_cells,
+                    label_idx=label_idx,
+                    raw_label=raw_label,
+                    schema=schema,
+                    profile=eff_profile,
+                    context=context,
+                    standard=standard,
+                    decimal_convention=self.decimal_convention,
+                    allow_code_detection=allow_code_detection,
                 )
-                if norm_res.is_valid and norm_res.value is not None:
-                    number_values.append(norm_res.value)
+            )
+            extra_warnings.extend(cls_warnings)
 
             if not number_values:
                 return
@@ -840,6 +994,39 @@ class FinancialStatementParser:
         if not raw_label or raw_label.lower() in {"chỉ tiêu", "chi tieu", "tài sản", "nguồn vốn", "mã số"}:
             return
 
+        self._finalize_and_store_item(
+            raw_label=raw_label,
+            item_code=item_code,
+            cur_val=cur_val,
+            prev_val=prev_val,
+            unit=unit,
+            page_num=page_num,
+            context=context,
+            bs=bs,
+            is_=is_,
+            ocr_confidence=None,
+            is_ambiguous=is_ambiguous,
+            confidence_penalty=0.25 if is_ambiguous else 0.0,
+            extra_warnings=extra_warnings,
+        )
+
+    def _finalize_and_store_item(
+        self,
+        raw_label: str,
+        item_code: Optional[str],
+        cur_val: Optional[Decimal],
+        prev_val: Optional[Decimal],
+        unit: str,
+        page_num: int,
+        context: str,
+        bs: BalanceSheet,
+        is_: IncomeStatement,
+        ocr_confidence: Optional[float] = None,
+        is_ambiguous: bool = False,
+        confidence_penalty: float = 0.0,
+        extra_warnings: Optional[List[str]] = None,
+    ) -> None:
+        """Làm sạch nhãn, hiệu đính chính tả, ánh xạ chỉ tiêu, áp dụng cảnh báo mơ hồ và lưu vào báo cáo."""
         # Nếu mã số chưa tách được, kiểm tra mã số dính ở cuối nhãn (ví dụ: công thức kèm mã)
         if item_code is None:
             trailing_match = re.search(r"\b(\d{2,3}[a-z]?)\b\s*$", raw_label, re.I)
@@ -870,9 +1057,18 @@ class FinancialStatementParser:
             unit=unit,
             source_page=page_num,
             context=context,
+            ocr_confidence=ocr_confidence,
         )
         if is_corrected:
             line_item.raw_label = original_label
+
+        if extra_warnings:
+            line_item.warnings.extend(extra_warnings)
+        if is_ambiguous:
+            line_item.confidence_score = round(max(0.0, min(0.75, line_item.confidence_score - confidence_penalty)), 4)
+            if line_item.mapping_status == MappingStatus.MAPPED:
+                line_item.mapping_status = MappingStatus.NEEDS_REVIEW
+            line_item.row_consistency = min(line_item.row_consistency or 1.0, 0.65)
 
         # Gán chỉ tiêu vào báo cáo tương ứng (ưu tiên giữ chỉ tiêu có độ tin cậy cao hơn)
         cf = _CURRENT_CASH_FLOW.get()

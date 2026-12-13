@@ -289,6 +289,28 @@ class FinancialStatementControllerTest {
     }
 
     @Test
+    @DisplayName("POST /api/financial-statements/manual returns 201 Created with REVIEWING_DATA status")
+    void createManualStatement_Success() throws Exception {
+        FinancialStatementUploadResponse manualResponse = FinancialStatementUploadResponse.builder()
+                .id(105L)
+                .status(FinancialStatementStatus.REVIEWING_DATA)
+                .message("Đã tạo báo cáo nhập thủ công.")
+                .build();
+
+        when(statementService.createManualStatement(1L, 5L, "current", "TT200"))
+                .thenReturn(manualResponse);
+
+        mockMvc.perform(post("/api/financial-statements/manual")
+                        .param("loanApplicationId", "5")
+                        .param("accountingStandard", "TT200")
+                        .param("period", "current"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.id").value(105))
+                .andExpect(jsonPath("$.data.status").value("REVIEWING_DATA"));
+    }
+
+    @Test
     @DisplayName("POST /api/financial-statements/{id}/cancel returns 200 OK with cancellation response")
     void cancelProcessing_Success() throws Exception {
         sampleStatusResponse.setStatus(FinancialStatementStatus.CANCELLED);

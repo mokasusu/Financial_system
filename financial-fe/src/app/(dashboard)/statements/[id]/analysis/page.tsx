@@ -12,7 +12,7 @@ import { dashboardService } from "@/features/dashboard/services";
 import type { DashboardKPI } from "@/features/dashboard/types";
 import { MANUAL_ENTRY_CONTENT_TYPE } from "@/features/auth/roles";
 import { useStatementFileUrl } from "@/features/statements/use-statement-file-url";
-import { formatFinancialAmount } from "@/lib/utils";
+import { formatFinancialAmount, parseFinancialAmountInput } from "@/lib/utils";
 import { PipelineStepper } from "@/features/statements/components/pipeline-stepper";
 import type { StatementItem } from "@/features/statements/types";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
@@ -213,16 +213,15 @@ const formatKpiThreshold = (value: number | null | undefined, unit: string) => {
 const formatEditableValue = (value: number | string | null | undefined) => {
   if (typeof value === "string") {
     if (value === "" || value === "-") return value;
-    const parsedValue = Number.parseFloat(value);
-    return Number.isFinite(parsedValue)
-      ? formatFinancialAmount(parsedValue)
-      : value;
+    const parsed = parseFinancialAmountInput(value);
+    return parsed.valid && parsed.value !== null ? parsed.formatted : value;
   }
   return formatFinancialAmount(value);
 };
 
 export default function StatementAnalysisPipelinePage({ params }: AnalysisPageProps) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const resolvedParams = use(params);
   const statementId = parseInt(resolvedParams.id, 10);
@@ -237,7 +236,7 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
   }, [router, statementId]);
 
   // 1. Query Statement Metadata
-  const { data: statement } = useQuery({
+  const { data: statement, refetch: refetchStatementMeta } = useQuery({
     queryKey: ["statement-meta", statementId],
     queryFn: () => statementService.getStatementById(statementId),
     enabled: Boolean(statementId),
@@ -255,10 +254,22 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
   const [reportQuarter, setReportQuarter] = useState<number>(1);
   const [currentPeriodDate, setCurrentPeriodDate] = useState<string>("");
   const [previousPeriodDate, setPreviousPeriodDate] = useState<string>("");
-  const [hasInitializedPeriod, setHasInitializedPeriod] = useState(false);
+  const [userEditedPeriod, setUserEditedPeriod] = useState(false);
+
+  // Refetch statement metadata whenever entering Step 3 so OCR-extracted dates are always fresh
+  useEffect(() => {
+    if (currentStep === 3 && statementId) {
+      void refetchStatementMeta();
+    }
+  }, [currentStep, statementId, refetchStatementMeta]);
 
   useEffect(() => {
-    if (!statement || hasInitializedPeriod) return;
+    if (!statement || userEditedPeriod) return;
+    const status = statement.processingStatus || statement.status;
+    // Do not lock default fallback year while OCR is still running
+    if (status === "QUEUED" || status === "PROCESSING" || status === "OCR_PROCESSING") {
+      return;
+    }
 
     const curDateParsed =
       parseVietnameseDate(statement.currentPeriodLabel) ??
@@ -293,8 +304,7 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
     setReportQuarter(initQuarter);
     setCurrentPeriodDate(initCurrentDate);
     setPreviousPeriodDate(initPreviousDate);
-    setHasInitializedPeriod(true);
-  }, [statement, hasInitializedPeriod]);
+  }, [statement, userEditedPeriod]);
 
   const parsedCurrentDate = useMemo(
     () => parseVietnameseDate(currentPeriodDate),
@@ -351,6 +361,7 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
     [items, itemDrafts]
   );
   const [focusedValueField, setFocusedValueField] = useState<string | null>(null);
+  const [itemInputErrors, setItemInputErrors] = useState<Record<string, string>>({});
   const [isConfirming, setIsConfirming] = useState(false);
   const [stepError, setStepError] = useState<string | null>(null);
   const [filterCategory, setFilterCategory] = useState<
@@ -386,12 +397,14 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
         statusData.status === "COMPLETED"
       ) {
         const timer = setTimeout(() => {
+          void queryClient.invalidateQueries({ queryKey: ["statement-meta", statementId] });
+          void queryClient.invalidateQueries({ queryKey: ["statement-items", statementId] });
           goToStep(3);
         }, 600);
         return () => clearTimeout(timer);
       }
     }
-  }, [currentStep, goToStep, statusData?.status]);
+  }, [currentStep, goToStep, queryClient, statementId, statusData?.status]);
 
   const handleRetryExtract = async () => {
     try {
@@ -433,18 +446,33 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
     retry: 1,
   });
 
-  // Handle cell edit by item ID (safe with filtering/sorting)
+  // Handle cell edit by item ID with live thousand-separator formatting & validation
   const handleItemValueChange = (
     id: number,
     field: "currentValue" | "previousValue",
     val: string
   ) => {
-    // Keep numbers and negative sign, allow typing empty string
-    const cleanStr = val.replace(/[^\d.-]/g, "");
-    const nextValue =
-      cleanStr === "" || cleanStr === "-"
-        ? cleanStr
-        : Number.parseFloat(cleanStr) || 0;
+    const cellKey = `${id}:${field}`;
+    const parsed = parseFinancialAmountInput(val, { allowNegative: true });
+
+    setItemInputErrors((prev) => {
+      if (parsed.valid) {
+        if (!(cellKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[cellKey];
+        return next;
+      }
+      return { ...prev, [cellKey]: parsed.error || "Số tiền không hợp lệ" };
+    });
+
+    const nextValue: number | string = parsed.valid
+      ? parsed.isIntermediate
+        ? parsed.formatted
+        : parsed.value !== null
+          ? parsed.value
+          : ""
+      : val;
+
     setItemDrafts((previous) => ({
       ...previous,
       [id]: {
@@ -453,6 +481,38 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
         isDraftModified: true,
       },
     }));
+  };
+
+  const handleItemValueBlur = (
+    id: number,
+    field: "currentValue" | "previousValue",
+    currentRaw: number | string | null | undefined
+  ) => {
+    setFocusedValueField(null);
+    if (typeof currentRaw !== "string") return;
+    const parsed = parseFinancialAmountInput(currentRaw, { allowNegative: true });
+    const cellKey = `${id}:${field}`;
+    if (parsed.valid && !parsed.isIntermediate) {
+      setItemInputErrors((prev) => {
+        if (!(cellKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[cellKey];
+        return next;
+      });
+      setItemDrafts((previous) => ({
+        ...previous,
+        [id]: {
+          ...previous[id],
+          [field]: parsed.value !== null ? parsed.value : "",
+          isDraftModified: true,
+        },
+      }));
+    } else if (currentRaw.trim() === "-") {
+      setItemInputErrors((prev) => ({
+        ...prev,
+        [cellKey]: "Vui lòng nhập đầy đủ số tiền",
+      }));
+    }
   };
 
   const bsCount = editableItems.filter((i) => i.statementType === "BALANCE_SHEET").length;
@@ -492,6 +552,13 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
       return;
     }
 
+    if (Object.keys(itemInputErrors).length > 0) {
+      setStepError(
+        "Có ô số tiền chưa đúng định dạng (chỉ nhập số, dấu âm và dấu phân cách . hoặc ,). Vui lòng kiểm tra các ô viền đỏ."
+      );
+      return;
+    }
+
     const curDate = parseVietnameseDate(currentPeriodDate);
     const prevDate = parseVietnameseDate(previousPeriodDate);
     if (!curDate) {
@@ -519,11 +586,21 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
       // Save any modified draft items
       const modified = editableItems
         .filter((i) => i.isDraftModified)
-        .map((i) => ({
-          ...i,
-          currentValue: typeof i.currentValue === "string" ? parseFloat(i.currentValue) || 0 : (i.currentValue ?? 0),
-          previousValue: typeof i.previousValue === "string" ? parseFloat(i.previousValue) || 0 : (i.previousValue ?? 0),
-        }));
+        .map((i) => {
+          const curParsed =
+            typeof i.currentValue === "string"
+              ? parseFinancialAmountInput(i.currentValue, { allowNegative: true }).value
+              : (i.currentValue ?? 0);
+          const prevParsed =
+            typeof i.previousValue === "string"
+              ? parseFinancialAmountInput(i.previousValue, { allowNegative: true }).value
+              : (i.previousValue ?? 0);
+          return {
+            ...i,
+            currentValue: curParsed ?? 0,
+            previousValue: prevParsed ?? 0,
+          };
+        });
       if (modified.length > 0) {
         await statementService.updateItems(statementId, modified);
       }
@@ -541,7 +618,7 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
       void queryClient.invalidateQueries({ queryKey: ["financial-statements-list"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
 
-      // Continue directly to results; calculations and AI run in the background.
+      // Continue directly to results; only run calculations & assessment (AI is triggered manually by user).
       goToStep(4);
       void handleRunCalculations();
     } catch (err: unknown) {
@@ -554,7 +631,6 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
     }
   };
 
-  const queryClient = useQueryClient();
   const statements = useStatementStore((state) => state.statements);
   const setStatements = useStatementStore((state) => state.setStatements);
   const setActiveStatementId = useStatementStore((state) => state.setActiveStatementId);
@@ -621,21 +697,12 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
       try {
         await pipelineService.triggerAssessment(statementId);
         await pipelineService.triggerRiskAnalysis(statementId);
-        await pipelineService.generateAIByStatement(statementId);
       } catch (err: unknown) {
         const msg =
           (err as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message ||
           (err as { message?: string })?.message ||
-          "Không thể khởi chạy nhận xét AI.";
-        if (
-          msg.includes("currently in progress") ||
-          msg.includes("đang tiến hành") ||
-          msg.includes("PROCESSING")
-        ) {
-          await refetchOverview();
-        } else {
-          setAiLaunchError(msg);
-        }
+          "Đánh giá chỉ số và rủi ro thất bại. Vui lòng thử lại.";
+        setCalculationError(msg);
       }
 
       await refetchOverview();
@@ -696,8 +763,8 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
   const handleCancelEditingComment = () => {
     setDirectCommentText(
       analysisOverview?.aiCommentary?.finalComment ||
-        analysisOverview?.aiCommentary?.executiveSummary ||
-        ""
+      analysisOverview?.aiCommentary?.executiveSummary ||
+      ""
     );
     setIsEditingComment(false);
   };
@@ -735,14 +802,9 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
 
   const handleSaveAnalysisResult = async () => {
     if (
-      isEditingComment ||
       isSavingComment ||
-      isAiProcessing ||
-      !isAiReadyForSave ||
-      isCalculationProcessing ||
-      !isCalculationReady ||
-      calculationMessage ||
-      !hasAnalysisComment
+      isSavingAnalysisResult ||
+      isCalculationProcessing
     ) {
       return;
     }
@@ -750,6 +812,15 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
     try {
       setIsSavingAnalysisResult(true);
       setStepError(null);
+
+      // Nếu người dùng đang mở khung nhập thủ công và đã gõ nội dung, lưu luôn nhận xét trước khi hoàn tất
+      if (isEditingComment && directCommentText.trim()) {
+        await pipelineService.updateAIFinalCommentByStatement(
+          statementId,
+          directCommentText.trim()
+        );
+      }
+      setIsEditingComment(false);
 
       await statementService.finalizeStatement(statementId);
       await queryClient.invalidateQueries({ queryKey: ["financial-statements"] });
@@ -776,9 +847,7 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
     isRegeneratingAI ||
     (!aiLaunchError &&
       (aiGenerationStatus === "PROCESSING" || aiGenerationStatus === "PENDING"));
-  const isAiReadyForSave =
-    aiGenerationStatus === "COMPLETED" ||
-    isAiFailed;
+  const isAiReadyForSave = !isAiProcessing;
   const isCalculationProcessing =
     isCalculating ||
     calculationStatus === "PROCESSING" ||
@@ -793,7 +862,7 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
         : null);
   const hasAnalysisComment = Boolean(
     analysisOverview?.aiCommentary?.finalComment?.trim() ||
-      analysisOverview?.aiCommentary?.executiveSummary?.trim()
+    analysisOverview?.aiCommentary?.executiveSummary?.trim()
   );
   const resultKpis = CORE_KPI_DISPLAY.map(({ code, name }) => {
     const kpi = analysisOverview?.coreKpis?.find((item) => item.code === code);
@@ -887,8 +956,8 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
           <div className="space-y-6 flex flex-col items-center">
             <div className="relative">
               <div className={`h-20 w-20 rounded-full flex items-center justify-center border-2 ${statusData?.status === "FAILED"
-                  ? "bg-rose-50 text-rose-600 border-rose-200"
-                  : "bg-emerald-50 text-[#006c49] border-emerald-200 animate-pulse"
+                ? "bg-rose-50 text-rose-600 border-rose-200"
+                : "bg-emerald-50 text-[#006c49] border-emerald-200 animate-pulse"
                 }`}>
                 {statusData?.status === "FAILED" ? (
                   <AlertCircle className="h-10 w-10" />
@@ -914,12 +983,12 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
             <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all duration-500 ${statusData?.status === "FAILED"
-                    ? "bg-rose-500 w-full"
-                    : statusData?.status === "REVIEWING_DATA" || statusData?.status === "COMPLETED"
-                      ? "bg-[#006c49] w-full"
-                      : statusData?.status === "PROCESSING"
-                        ? "bg-[#006c49] w-3/4 animate-pulse"
-                        : "bg-[#006c49] w-1/3 animate-pulse"
+                  ? "bg-rose-500 w-full"
+                  : statusData?.status === "REVIEWING_DATA" || statusData?.status === "COMPLETED"
+                    ? "bg-[#006c49] w-full"
+                    : statusData?.status === "PROCESSING"
+                      ? "bg-[#006c49] w-3/4 animate-pulse"
+                      : "bg-[#006c49] w-1/3 animate-pulse"
                   }`}
               />
             </div>
@@ -1008,16 +1077,16 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                         type="button"
                         disabled={isStatementConfirmed || !statement}
                         onClick={() => {
+                          setUserEditedPeriod(true);
                           setReportPeriodType("ANNUAL");
                           const yr = parsedCurrentDate?.year ?? statement?.fiscalYear ?? new Date().getFullYear();
                           setCurrentPeriodDate(`31/12/${yr}`);
                           setPreviousPeriodDate(`01/01/${yr}`);
                         }}
-                        className={`px-2.5 py-0.5 text-[11px] font-medium rounded transition-colors ${
-                          reportPeriodType === "ANNUAL"
-                            ? "bg-[#006c49] text-white"
-                            : "text-slate-600 hover:bg-slate-100"
-                        } disabled:opacity-60`}
+                        className={`px-2.5 py-0.5 text-[11px] font-medium rounded transition-colors ${reportPeriodType === "ANNUAL"
+                          ? "bg-[#006c49] text-white"
+                          : "text-slate-600 hover:bg-slate-100"
+                          } disabled:opacity-60`}
                       >
                         Báo cáo năm
                       </button>
@@ -1025,16 +1094,16 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                         type="button"
                         disabled={isStatementConfirmed || !statement}
                         onClick={() => {
+                          setUserEditedPeriod(true);
                           setReportPeriodType("QUARTERLY");
                           const yr = parsedCurrentDate?.year ?? statement?.fiscalYear ?? new Date().getFullYear();
                           setCurrentPeriodDate(getQuarterEndDateDisplay(reportQuarter, yr));
                           setPreviousPeriodDate(`01/01/${yr}`);
                         }}
-                        className={`px-2.5 py-0.5 text-[11px] font-medium rounded transition-colors ${
-                          reportPeriodType === "QUARTERLY"
-                            ? "bg-[#006c49] text-white"
-                            : "text-slate-600 hover:bg-slate-100"
-                        } disabled:opacity-60`}
+                        className={`px-2.5 py-0.5 text-[11px] font-medium rounded transition-colors ${reportPeriodType === "QUARTERLY"
+                          ? "bg-[#006c49] text-white"
+                          : "text-slate-600 hover:bg-slate-100"
+                          } disabled:opacity-60`}
                       >
                         Báo cáo quý
                       </button>
@@ -1045,6 +1114,7 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                         value={reportQuarter}
                         disabled={isStatementConfirmed || !statement}
                         onChange={(e) => {
+                          setUserEditedPeriod(true);
                           const nextQ = Number.parseInt(e.target.value, 10);
                           setReportQuarter(nextQ);
                           const yr = parsedCurrentDate?.year ?? statement?.fiscalYear ?? new Date().getFullYear();
@@ -1074,6 +1144,7 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                       value={currentPeriodDate}
                       disabled={isStatementConfirmed || !statement}
                       onChange={(e) => {
+                        setUserEditedPeriod(true);
                         const val = e.target.value;
                         setCurrentPeriodDate(val);
                         const parsed = parseVietnameseDate(val);
@@ -1101,7 +1172,10 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                       placeholder="VD: 01/01/2026"
                       value={previousPeriodDate}
                       disabled={isStatementConfirmed || !statement}
-                      onChange={(e) => setPreviousPeriodDate(e.target.value)}
+                      onChange={(e) => {
+                        setUserEditedPeriod(true);
+                        setPreviousPeriodDate(e.target.value);
+                      }}
                       onBlur={() => {
                         const parsed = parseVietnameseDate(previousPeriodDate);
                         if (parsed) {
@@ -1139,8 +1213,8 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                     type="button"
                     onClick={() => setFilterCategory("ALL")}
                     className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${filterCategory === "ALL"
-                        ? "bg-[#006c49] text-white"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      ? "bg-[#006c49] text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                       }`}
                   >
                     Tất cả ({editableItems.length})
@@ -1149,8 +1223,8 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                     type="button"
                     onClick={() => setFilterCategory("BALANCE_SHEET")}
                     className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${filterCategory === "BALANCE_SHEET"
-                        ? "bg-[#006c49] text-white"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      ? "bg-[#006c49] text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                       }`}
                   >
                     Bảng CĐKT ({bsCount})
@@ -1159,8 +1233,8 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                     type="button"
                     onClick={() => setFilterCategory("INCOME_STATEMENT")}
                     className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${filterCategory === "INCOME_STATEMENT"
-                        ? "bg-[#006c49] text-white"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      ? "bg-[#006c49] text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                       }`}
                   >
                     Kết quả KD ({isCount})
@@ -1169,8 +1243,8 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                     type="button"
                     onClick={() => setFilterCategory("CASH_FLOW_STATEMENT")}
                     className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${filterCategory === "CASH_FLOW_STATEMENT"
-                        ? "bg-[#006c49] text-white"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      ? "bg-[#006c49] text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                       }`}
                   >
                     Lưu chuyển TT ({cfCount})
@@ -1180,8 +1254,8 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                       type="button"
                       onClick={() => setFilterCategory("NEEDS_REVIEW")}
                       className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${filterCategory === "NEEDS_REVIEW"
-                          ? "bg-amber-600 text-white"
-                          : "bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200"
+                        ? "bg-amber-600 text-white"
+                        : "bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200"
                         }`}
                     >
                       Cần rà soát ({reviewCount})
@@ -1251,51 +1325,75 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                           )}
                         </td>
                         {/* BỎ CỘT TRẠNG THÁI - TĂNG KÍCH THƯỚC CỘT VÀ BỎ BUTTON TĂNG GIẢM */}
-                        <td className="p-2.5 text-right w-56 sm:w-64 min-w-[210px]">
+                        <td className="p-2.5 text-right w-56 sm:w-64 min-w-[210px] align-top">
                           <Input
                             type="text"
-                            inputMode="numeric"
+                            inputMode="decimal"
+                            placeholder="0"
                             value={
-                              focusedValueField === `${item.id}:currentValue`
-                                ? item.currentValue ?? item.current ?? ""
-                                : formatEditableValue(
-                                  item.currentValue ?? item.current
-                                )
+                              typeof item.currentValue === "string"
+                                ? item.currentValue
+                                : formatEditableValue(item.currentValue ?? item.current)
                             }
                             onFocus={() =>
                               setFocusedValueField(`${item.id}:currentValue`)
                             }
-                            onBlur={() => setFocusedValueField(null)}
+                            onBlur={() =>
+                              handleItemValueBlur(item.id, "currentValue", item.currentValue)
+                            }
                             onChange={(e) =>
                               handleItemValueChange(item.id, "currentValue", e.target.value)
                             }
                             disabled={isStatementConfirmed || !statement}
-                            className={`h-8 text-right text-xs font-mono font-semibold px-2.5 w-full tracking-tight [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${item.isDraftModified ? 'border-amber-300 bg-amber-50/30' : ''
-                              }`}
+                            aria-invalid={Boolean(itemInputErrors[`${item.id}:currentValue`])}
+                            className={`h-8 text-right text-xs font-mono font-semibold px-2.5 w-full tracking-tight [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                              itemInputErrors[`${item.id}:currentValue`]
+                                ? "border-rose-400 bg-rose-50/40 focus-visible:ring-rose-400"
+                                : item.isDraftModified
+                                  ? "border-amber-300 bg-amber-50/30"
+                                  : ""
+                            }`}
                           />
+                          {itemInputErrors[`${item.id}:currentValue`] && (
+                            <div className="mt-1 text-[10px] text-rose-600 text-right leading-tight">
+                              {itemInputErrors[`${item.id}:currentValue`]}
+                            </div>
+                          )}
                         </td>
-                        <td className="p-2.5 text-right w-56 sm:w-64 min-w-[210px]">
+                        <td className="p-2.5 text-right w-56 sm:w-64 min-w-[210px] align-top">
                           <Input
                             type="text"
-                            inputMode="numeric"
+                            inputMode="decimal"
+                            placeholder="0"
                             value={
-                              focusedValueField === `${item.id}:previousValue`
-                                ? item.previousValue ?? item.previous ?? ""
-                                : formatEditableValue(
-                                  item.previousValue ?? item.previous
-                                )
+                              typeof item.previousValue === "string"
+                                ? item.previousValue
+                                : formatEditableValue(item.previousValue ?? item.previous)
                             }
                             onFocus={() =>
                               setFocusedValueField(`${item.id}:previousValue`)
                             }
-                            onBlur={() => setFocusedValueField(null)}
+                            onBlur={() =>
+                              handleItemValueBlur(item.id, "previousValue", item.previousValue)
+                            }
                             onChange={(e) =>
                               handleItemValueChange(item.id, "previousValue", e.target.value)
                             }
                             disabled={isStatementConfirmed || !statement}
-                            className={`h-8 text-right text-xs font-mono px-2.5 w-full tracking-tight [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${item.isDraftModified ? 'border-amber-300 bg-amber-50/30' : ''
-                              }`}
+                            aria-invalid={Boolean(itemInputErrors[`${item.id}:previousValue`])}
+                            className={`h-8 text-right text-xs font-mono px-2.5 w-full tracking-tight [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                              itemInputErrors[`${item.id}:previousValue`]
+                                ? "border-rose-400 bg-rose-50/40 focus-visible:ring-rose-400"
+                                : item.isDraftModified
+                                  ? "border-amber-300 bg-amber-50/30"
+                                  : ""
+                            }`}
                           />
+                          {itemInputErrors[`${item.id}:previousValue`] && (
+                            <div className="mt-1 text-[10px] text-rose-600 text-right leading-tight">
+                              {itemInputErrors[`${item.id}:previousValue`]}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     ))
@@ -1545,24 +1643,29 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                           size="sm"
                           variant="outline"
                           onClick={handleRegenerateAI}
-                          disabled={isAiProcessing}
+                          disabled={isAiProcessing || isCalculationProcessing || !isCalculationReady}
                           className="h-7 text-xs font-semibold text-[#006c49] border-emerald-300 hover:bg-emerald-50 gap-1"
-                          title="Tạo lại nhận định AI từ đầu dựa trên 14 tỷ số đã tính toán"
+                          title="Chạy phân tích AI dựa trên các tỷ số tài chính đã tính toán"
                         >
                           <RotateCw className={`h-3 w-3 ${isAiProcessing ? "animate-spin" : ""}`} />
-                          {isAiProcessing ? "Đang phân tích..." : "Tạo lại nhận xét AI"}
+                          {isAiProcessing
+                            ? "Đang phân tích..."
+                            : analysisOverview?.aiCommentary?.executiveSummary
+                              ? "Tạo lại nhận xét AI"
+                              : "Phân tích AI"}
                         </Button>
 
-                        {/* Nút Chỉnh sửa trực tiếp */}
+                        {/* Nút Nhập thủ công / Chỉnh sửa trực tiếp */}
                         {!isEditingComment ? (
                           <Button
                             size="sm"
                             variant="outline"
                             onClick={handleStartEditingComment}
+                            disabled={isAiProcessing || isCalculationProcessing || !isCalculationReady}
                             className="h-7 text-xs font-semibold text-slate-700 border-slate-300 hover:bg-slate-50 gap-1"
                           >
                             <Edit3 className="h-3 w-3 text-[#006c49]" />
-                            Chỉnh sửa
+                            {hasAnalysisComment ? "Chỉnh sửa" : "Nhập thủ công"}
                           </Button>
                         ) : (
                           <Button
@@ -1581,7 +1684,7 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                           variant={
                             isAiFailed
                               ? "destructive"
-                              : analysisOverview?.aiCommentary?.executiveSummary
+                              : hasAnalysisComment
                                 ? "safe"
                                 : isAiProcessing
                                   ? "warning"
@@ -1592,11 +1695,13 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                             ? aiLaunchError
                               ? "LỖI KHỞI CHẠY"
                               : "LỖI PHÂN TÍCH"
-                            : analysisOverview?.aiCommentary?.executiveSummary
-                              ? "COMPLETED"
+                            : hasAnalysisComment
+                              ? analysisOverview?.aiCommentary?.executiveSummary
+                                ? "COMPLETED"
+                                : "NHẬP THỦ CÔNG"
                               : isAiProcessing
                                 ? "ĐANG XỬ LÝ..."
-                                : "CHƯA KÍCH HOẠT"}
+                                : "CHƯA PHÂN TÍCH"}
                         </Badge>
                       </>
                     );
@@ -1766,46 +1871,66 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                       Thử tạo lại nhận định AI
                     </Button>
                   </div>
-                ) : (
+                ) : analysisOverview?.aiCommentary?.finalComment ? (
+                  !isEditingComment ? (
+                    <div className="pt-1">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={handleStartEditingComment}
+                        className="h-7 text-xs text-slate-700 border-slate-200 hover:bg-slate-50 gap-1.5"
+                      >
+                        <Edit3 className="h-3 w-3 text-[#006c49]" />
+                        Chỉnh sửa nhận xét
+                      </Button>
+                    </div>
+                  ) : null
+                ) : !isEditingComment ? (
                   <div className="py-6 text-center text-slate-400 space-y-3">
                     <Sparkles className="h-7 w-7 text-[#006c49] mx-auto" />
                     <p className="font-semibold text-slate-600 text-xs">
-                      Chưa có nhận định AI cho phiên BCTC này
+                      Chưa có nhận xét cho phiên BCTC này
                     </p>
                     <p className="text-[11px] text-slate-400 max-w-xs mx-auto">
-                      Bấm nút bên dưới để hệ thống AI tổng hợp 14 tỷ số tài chính và tự động tạo nhận định.
+                      Chọn phân tích tự động bằng AI hoặc nhập nhận xét thủ công của chuyên viên.
                     </p>
-                    <Button
-                      size="sm"
-                      onClick={handleRegenerateAI}
-                      disabled={isRegeneratingAI}
-                      className="bg-[#006c49] hover:bg-[#00563a] text-white text-xs font-semibold h-8 shadow-xs"
-                    >
-                      <Sparkles className="h-3.5 w-3.5 mr-1.5" />
-                      {isRegeneratingAI ? "Đang phân tích..." : "Tạo nhận định AI ngay"}
-                    </Button>
+                    <div className="flex items-center justify-center gap-2 flex-wrap">
+                      <Button
+                        size="sm"
+                        onClick={handleRegenerateAI}
+                        disabled={isAiProcessing || isCalculationProcessing || !isCalculationReady}
+                        className="bg-[#006c49] hover:bg-[#00563a] text-white text-xs font-semibold h-8 shadow-xs"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 mr-1.5" />
+                        {isAiProcessing ? "Đang phân tích..." : "Phân tích AI"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={handleStartEditingComment}
+                        disabled={isAiProcessing || isCalculationProcessing || !isCalculationReady}
+                        className="text-xs font-semibold h-8 text-slate-700 border-slate-300 hover:bg-slate-50"
+                      >
+                        <Edit3 className="h-3.5 w-3.5 mr-1.5 text-[#006c49]" />
+                        Nhập thủ công
+                      </Button>
+                    </div>
                   </div>
-                )}
+                ) : null}
               </div>
             </Card>
           </div>
 
           <div className="flex flex-col gap-3 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-slate-500">
-              Xác nhận thay đổi nhận xét trước, sau đó lưu kết quả phân tích để hoàn tất BCTC.
+              Bạn có thể lưu kết quả phân tích ngay sau khi tính toán hoàn tất (nhận xét AI hoặc thủ công là tùy chọn).
             </p>
             <Button
               onClick={handleSaveAnalysisResult}
               disabled={
-                isEditingComment ||
                 isSavingComment ||
                 isSavingAnalysisResult ||
-                isAiProcessing ||
-                !isAiReadyForSave ||
-                isCalculationProcessing ||
-                !isCalculationReady ||
-                Boolean(calculationMessage) ||
-                !hasAnalysisComment
+                isCalculationProcessing
               }
               className="shrink-0 bg-[#006c49] text-white shadow-xs hover:bg-[#00563a]"
             >

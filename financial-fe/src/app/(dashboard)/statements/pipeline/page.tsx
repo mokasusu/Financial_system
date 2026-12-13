@@ -148,95 +148,95 @@ export default function NewStatementPipelinePage() {
               </Link>
             </div>
           ) : (
-          <form onSubmit={handleUpload} className="space-y-6">
-            {errorMessage && (
-              <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-700 animate-in fade-in duration-200">
-                <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 mt-0.5" />
-                <div className="flex-1 font-medium">{errorMessage}</div>
-              </div>
-            )}
-
-            {/* Drag & Drop Area */}
-            <div className="border-2 border-dashed border-slate-200 rounded-xl p-8 text-center hover:border-[#006c49] transition-colors bg-slate-50/50">
-              <input
-                type="file"
-                id="statement-file-input"
-                className="hidden"
-                accept=".pdf,.png,.jpg,.jpeg,.tiff,.tif,.bmp,.webp,.txt"
-                onChange={handleFileChange}
-                disabled={isLoading}
-              />
-              <label
-                htmlFor="statement-file-input"
-                className="cursor-pointer flex flex-col items-center justify-center space-y-3"
-              >
-                <div className="h-14 w-14 rounded-2xl bg-[#006c49]/10 text-[#006c49] flex items-center justify-center border border-[#006c49]/20">
-                  <UploadCloud className="h-7 w-7" />
+            <form onSubmit={handleUpload} className="space-y-6">
+              {errorMessage && (
+                <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-700 animate-in fade-in duration-200">
+                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 mt-0.5" />
+                  <div className="flex-1 font-medium">{errorMessage}</div>
                 </div>
+              )}
 
-                {selectedFile ? (
-                  <div className="space-y-1">
-                    <div className="text-sm font-bold text-slate-900 flex items-center justify-center gap-1.5">
-                      <FileText className="h-4 w-4 text-[#006c49]" />
-                      {selectedFile.name}
+              {/* Drag & Drop Area */}
+              <div className="border-2 border-dashed border-slate-200 rounded-xl p-8 text-center hover:border-[#006c49] transition-colors bg-slate-50/50">
+                <input
+                  type="file"
+                  id="statement-file-input"
+                  className="hidden"
+                  accept=".pdf,.png,.jpg,.jpeg,.tiff,.tif,.bmp,.webp,.txt"
+                  onChange={handleFileChange}
+                  disabled={isLoading}
+                />
+                <label
+                  htmlFor="statement-file-input"
+                  className="cursor-pointer flex flex-col items-center justify-center space-y-3"
+                >
+                  <div className="h-14 w-14 rounded-2xl bg-[#006c49]/10 text-[#006c49] flex items-center justify-center border border-[#006c49]/20">
+                    <UploadCloud className="h-7 w-7" />
+                  </div>
+
+                  {selectedFile ? (
+                    <div className="space-y-1">
+                      <div className="text-sm font-bold text-slate-900 flex items-center justify-center gap-1.5">
+                        <FileText className="h-4 w-4 text-[#006c49]" />
+                        {selectedFile.name}
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        Dung lượng: {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB • Bấm để chọn file khác
+                      </p>
                     </div>
-                    <p className="text-xs text-slate-500">
-                      Dung lượng: {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB • Bấm để chọn file khác
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    <p className="text-sm font-semibold text-slate-800">
-                      Kéo thả file BCTC vào đây hoặc{" "}
-                      <span className="text-[#006c49] underline underline-offset-2">chọn từ máy tính</span>
-                    </p>
-                    <p className="text-xs text-slate-400">
-                      Bảng cân đối kế toán, Kết quả kinh doanh và Lưu chuyển tiền tệ
-                    </p>
-                  </div>
-                )}
-              </label>
-            </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <p className="text-sm font-semibold text-slate-800">
+                        Kéo thả file BCTC vào đây hoặc{" "}
+                        <span className="text-[#006c49] underline underline-offset-2">chọn từ máy tính</span>
+                      </p>
+                      <p className="text-xs text-slate-400">
+                        Bảng cân đối kế toán, Kết quả kinh doanh và Lưu chuyển tiền tệ
+                      </p>
+                    </div>
+                  )}
+                </label>
+              </div>
 
-            <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-100">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => router.push("/statements")}
-                disabled={isLoading}
-              >
-                Hủy bỏ
-              </Button>
+              <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-100">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => router.push("/statements")}
+                  disabled={isLoading}
+                >
+                  Hủy bỏ
+                </Button>
 
-              <Button
-                type="button"
-                variant="outline"
-                onClick={handleManualEntry}
-                disabled={isLoading}
-                title="Miễn phí - không dùng OCR"
-              >
-                Nhập thủ công (miễn phí)
-              </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleManualEntry}
+                  disabled={isLoading}
+                  title="Miễn phí - không dùng OCR"
+                >
+                  Nhập thủ công
+                </Button>
 
-              <Button
-                type="submit"
-                className="bg-[#006c49] hover:bg-[#00563a] text-white shadow-xs px-6 h-10 font-semibold"
-                disabled={isLoading || !selectedFile}
-              >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    Đang nạp file & khởi tạo...
-                  </>
-                ) : (
-                  <>
-                    Tiếp tục bước 2: Bóc tách OCR
-                    <ArrowRight className="h-4 w-4 ml-2" />
-                  </>
-                )}
-              </Button>
-            </div>
-          </form>
+                <Button
+                  type="submit"
+                  className="bg-[#006c49] hover:bg-[#00563a] text-white shadow-xs px-6 h-10 font-semibold"
+                  disabled={isLoading || !selectedFile}
+                >
+                  {isLoading ? (
+                    <>
+                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                      Đang nạp file & khởi tạo...
+                    </>
+                  ) : (
+                    <>
+                      Tiếp tục bước 2: Bóc tách OCR
+                      <ArrowRight className="h-4 w-4 ml-2" />
+                    </>
+                  )}
+                </Button>
+              </div>
+            </form>
           )}
         </CardContent>
       </Card>

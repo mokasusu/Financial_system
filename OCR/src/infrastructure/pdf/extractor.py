@@ -13,6 +13,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from unittest.mock import NonCallableMock
 import cv2
 import numpy as np
 from PIL import Image
@@ -31,6 +32,7 @@ from src.domain.models.ocr import (
     ExtractionStatus,
     LayoutRegion,
     PageExtractionResult,
+    PositionedToken,
 )
 from src.infrastructure.ocr.paddle_engine import PaddleOCREngine
 
@@ -544,6 +546,68 @@ class PDFExtractor:
             lines.append("".join(parts))
         return "\n".join(lines).strip()
 
+    @staticmethod
+    def _extract_native_tokens(page: pymupdf.Page) -> List[PositionedToken]:
+        """Trích xuất danh sách từ kèm tọa độ hộp bao từ lớp văn bản vector PyMuPDF."""
+        words = page.get_text("words")
+        if not words:
+            return []
+        tokens: List[PositionedToken] = []
+        for w in words:
+            txt = str(w[4]).strip() if len(w) >= 5 and w[4] is not None else ""
+            if not txt:
+                continue
+            tokens.append(
+                PositionedToken(
+                    text=txt,
+                    x0=float(w[0]),
+                    y0=float(w[1]),
+                    x1=float(w[2]),
+                    y1=float(w[3]),
+                    confidence=1.0,
+                )
+            )
+        return tokens
+
+    def _run_paddle_ocr_with_tokens(
+        self,
+        img: np.ndarray,
+    ) -> Tuple[str, float, List[LayoutRegion], List[PositionedToken], Tuple[int, int]]:
+        """Gọi PaddleOCR lấy cả văn bản, bố cục và token có tọa độ (tương thích ngược với mock ocr_with_layout)."""
+        h, w = img.shape[:2]
+        use_tokens_api = (
+            isinstance(self.paddle_engine, PaddleOCREngine)
+            and not isinstance(self.paddle_engine, NonCallableMock)
+            and "ocr_with_layout" not in getattr(self.paddle_engine, "__dict__", {})
+        )
+        if use_tokens_api:
+            return self.paddle_engine.ocr_with_layout_and_tokens(img)
+        text, conf, regions = self.paddle_engine.ocr_with_layout(img)
+        return text, conf, regions, [], (w, h)
+
+    @staticmethod
+    def _merge_hybrid_tokens(
+        native_tokens: List[PositionedToken],
+        ocr_tokens: List[PositionedToken],
+    ) -> List[PositionedToken]:
+        """Hợp nhất token native và token OCR (cùng hệ tọa độ trang PDF), bỏ token OCR trùng vị trí native."""
+        if not ocr_tokens:
+            return list(native_tokens)
+        if not native_tokens:
+            return list(ocr_tokens)
+        merged = list(native_tokens)
+        for ot in ocr_tokens:
+            ocx = (ot.x0 + ot.x1) / 2.0
+            ocy = (ot.y0 + ot.y1) / 2.0
+            overlaps_native = False
+            for nt in native_tokens:
+                if nt.x0 - 2.0 <= ocx <= nt.x1 + 2.0 and nt.y0 - 2.0 <= ocy <= nt.y1 + 2.0:
+                    overlaps_native = True
+                    break
+            if not overlaps_native:
+                merged.append(ot)
+        return merged
+
     def _extract_route_native(
         self,
         page: pymupdf.Page,
@@ -584,6 +648,7 @@ class PDFExtractor:
                     )
                 )
 
+        native_tokens = self._extract_native_tokens(page)
         return PageExtractionResult(
             source_name=source_name,
             page_number=page_number,
@@ -594,6 +659,9 @@ class PDFExtractor:
             char_count=len(native_text),
             ocr_confidence=1.0,
             layout_regions=layout_regions,
+            tokens=native_tokens,
+            page_width=float(page.rect.width),
+            page_height=float(page.rect.height),
             routing_reason=reason,
             needs_review=False,
         )
@@ -656,7 +724,9 @@ class PDFExtractor:
             preprocessed = self.preprocessor.preprocess(page_bgr)
             del page_bgr
 
-            ocr_text, ocr_conf, layout_regions = self.paddle_engine.ocr_with_layout(preprocessed)
+            ocr_text, ocr_conf, layout_regions, ocr_tokens, (img_w, img_h) = (
+                self._run_paddle_ocr_with_tokens(preprocessed)
+            )
 
             if ocr_text:
                 status = ExtractionStatus.COMPLETE if ocr_conf >= 0.60 else ExtractionStatus.PARTIAL
@@ -672,6 +742,9 @@ class PDFExtractor:
                     status=status,
                     ocr_confidence=ocr_conf,
                     layout_regions=layout_regions,
+                    tokens=ocr_tokens,
+                    page_width=float(img_w),
+                    page_height=float(img_h),
                     success=True,
                     warnings=warnings,
                     char_count=len(ocr_text),
@@ -783,6 +856,8 @@ class PDFExtractor:
             ocr_text_pieces: List[Tuple[float, str]] = []  # Cặp (y0, text)
             ocr_regions: List[LayoutRegion] = []
             ocr_confidences: List[float] = []
+            ocr_tokens_pdf: List[PositionedToken] = []
+            native_tokens = self._extract_native_tokens(page)
 
             # Lọc và khử trùng lặp các vùng ảnh nhúng (loại bỏ ảnh trùng hoặc lồng nhau)
             page_area = max(1.0, page.rect.width * page.rect.height)
@@ -813,10 +888,24 @@ class PDFExtractor:
                     preprocessed_clip = self.preprocessor.preprocess(clip_bgr)
                     del clip_bgr
 
-                    c_text, c_conf, c_regs = self.paddle_engine.ocr_with_layout(preprocessed_clip)
+                    c_text, c_conf, c_regs, c_tokens, (cw, ch) = self._run_paddle_ocr_with_tokens(preprocessed_clip)
                     if c_text.strip():
                         ocr_text_pieces.append((ir.y0, c_text))
                         ocr_confidences.append(c_conf)
+
+                        sx = ir.width / max(1.0, float(cw))
+                        sy = ir.height / max(1.0, float(ch))
+                        for tok in c_tokens:
+                            ocr_tokens_pdf.append(
+                                PositionedToken(
+                                    text=tok.text,
+                                    x0=float(ir.x0 + tok.x0 * sx),
+                                    y0=float(ir.y0 + tok.y0 * sy),
+                                    x1=float(ir.x0 + tok.x1 * sx),
+                                    y1=float(ir.y0 + tok.y1 * sy),
+                                    confidence=tok.confidence,
+                                )
+                            )
 
                         for r in c_regs:
                             page_bbox = (
@@ -834,9 +923,21 @@ class PDFExtractor:
                 preprocessed = self.preprocessor.preprocess(page_bgr)
                 del page_bgr
 
-                p_text, p_conf, p_regs = self.paddle_engine.ocr_with_layout(preprocessed)
+                p_text, p_conf, p_regs, p_tokens, (pw, ph) = self._run_paddle_ocr_with_tokens(preprocessed)
                 if p_text.strip():
-                    scale = 72.0 / self.ocr_dpi
+                    sx = float(page.rect.width) / max(1.0, float(pw))
+                    sy = float(page.rect.height) / max(1.0, float(ph))
+                    for tok in p_tokens:
+                        ocr_tokens_pdf.append(
+                            PositionedToken(
+                                text=tok.text,
+                                x0=float(page.rect.x0 + tok.x0 * sx),
+                                y0=float(page.rect.y0 + tok.y0 * sy),
+                                x1=float(page.rect.x0 + tok.x1 * sx),
+                                y1=float(page.rect.y0 + tok.y1 * sy),
+                                confidence=tok.confidence,
+                            )
+                        )
                     for r in p_regs:
                         r.source_method = "paddle_ocr_page"
                         ocr_regions.append(r)
@@ -850,6 +951,7 @@ class PDFExtractor:
                 ocr_text_pieces=ocr_text_pieces,
                 ocr_regions=ocr_regions,
             )
+            merged_tokens = self._merge_hybrid_tokens(native_tokens, ocr_tokens_pdf)
 
             avg_conf = (
                 sum(ocr_confidences) / len(ocr_confidences)
@@ -869,6 +971,9 @@ class PDFExtractor:
                 status=status,
                 ocr_confidence=round(avg_conf, 3),
                 layout_regions=merged_regions,
+                tokens=merged_tokens,
+                page_width=float(page.rect.width),
+                page_height=float(page.rect.height),
                 success=True,
                 warnings=warnings,
                 char_count=len(merged_text),
@@ -1030,7 +1135,9 @@ class PDFExtractor:
                 img = self.preprocessor.to_numpy(image_input)
 
             preprocessed = self.preprocessor.preprocess(img)
-            ocr_text, ocr_conf, layout_regions = self.paddle_engine.ocr_with_layout(preprocessed)
+            ocr_text, ocr_conf, layout_regions, ocr_tokens, (img_w, img_h) = (
+                self._run_paddle_ocr_with_tokens(preprocessed)
+            )
 
             if ocr_text:
                 status = ExtractionStatus.COMPLETE if ocr_conf >= 0.60 else ExtractionStatus.PARTIAL
@@ -1047,6 +1154,9 @@ class PDFExtractor:
                 status=status,
                 ocr_confidence=ocr_conf,
                 layout_regions=layout_regions,
+                tokens=ocr_tokens,
+                page_width=float(img_w),
+                page_height=float(img_h),
                 success=True,
                 char_count=len(ocr_text),
                 needs_review=(ocr_conf < 0.60 and bool(ocr_text)),

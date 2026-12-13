@@ -36,10 +36,30 @@ class TableColumnSchema:
     current_header: Optional[str] = None
     previous_header: Optional[str] = None
     num_cols: int = 0
+    col_bounds: Optional[Tuple[Tuple[float, float], ...]] = None
+    col_anchors: Optional[Tuple[float, ...]] = None
 
     def has_period_columns(self) -> bool:
         """Trả về True nếu sơ đồ đã xác định được ít nhất một cột kỳ báo cáo."""
         return self.current_header is not None or self.current_col is not None
+
+    def role_of_col(self, col_idx: int) -> str:
+        """Trả về vai trò chuẩn của chỉ số cột ('label', 'code', 'note', 'stt', 'current', 'previous', 'ignored', 'unknown')."""
+        if col_idx == self.label_col:
+            return "label"
+        if col_idx == self.code_col:
+            return "code"
+        if col_idx == self.note_col:
+            return "note"
+        if col_idx == self.stt_col:
+            return "stt"
+        if col_idx == self.current_col:
+            return "current"
+        if col_idx == self.previous_col:
+            return "previous"
+        if col_idx in self.ignored_numeric_cols:
+            return "ignored"
+        return "unknown"
 
     def merge_with(self, other: "TableColumnSchema") -> "TableColumnSchema":
         """Hợp nhất sơ đồ từ hai dòng tiêu đề liên tiếp (header 2 tầng)."""
@@ -57,6 +77,8 @@ class TableColumnSchema:
             current_header=other.current_header or self.current_header,
             previous_header=other.previous_header or self.previous_header,
             num_cols=max(self.num_cols, other.num_cols),
+            col_bounds=other.col_bounds if other.col_bounds is not None else self.col_bounds,
+            col_anchors=other.col_anchors if other.col_anchors is not None else self.col_anchors,
         )
 
 # Danh sách đen các đơn vị và từ khóa kiểm toán độc lập để tránh nhận diện nhầm là doanh nghiệp lập BCTC
@@ -177,8 +199,8 @@ class StatementMetadataExtractor:
         """
         text_clean = text.replace("\r", " ").replace("\n", " ")
 
-        # 1. Mẫu: 'tại ngày DD tháng MM năm YYYY'
-        m = re.search(r"(?:tại\s+ngày|ngày)\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+((?:19|20)\d{2})", text_clean, re.I)
+        # 1. Mẫu: 'tại ngày DD tháng MM năm YYYY' (ưu tiên cụm tường minh 'tại ngày' trước 'ngày' chung)
+        m = re.search(r"tại\s+ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+((?:19|20)\d{2})", text_clean, re.I)
         if m:
             d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
             if 1 <= d <= 31 and 1 <= mo <= 12:
@@ -191,8 +213,15 @@ class StatementMetadataExtractor:
             if 1 <= d <= 31 and 1 <= mo <= 12:
                 return f"{d:02d}/{mo:02d}/{y}", y
 
-        # 3. Mẫu: 'tại ngày DD/MM/YYYY'
-        m = re.search(r"(?:tại\s+ngày|kết\s+thúc\s+ngày|ngày|tại)\s*[:\-]?\s*(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2})", text_clean, re.I)
+        # 2b. Mẫu: 'ngày DD tháng MM năm YYYY'
+        m = re.search(r"ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+((?:19|20)\d{2})", text_clean, re.I)
+        if m:
+            d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if 1 <= d <= 31 and 1 <= mo <= 12:
+                return f"{d:02d}/{mo:02d}/{y}", y
+
+        # 3. Mẫu: 'tại ngày DD/MM/YYYY' hoặc 'tại ngày DD.MM.YYYY'
+        m = re.search(r"(?:tại\s+ngày|kết\s+thúc\s+ngày|ngày|tại)\s*[:\-]?\s*(\d{1,2})[/.-](\d{1,2})[/.-]((?:19|20)\d{2})", text_clean, re.I)
         if m:
             d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
             if 1 <= d <= 31 and 1 <= mo <= 12:
@@ -233,8 +262,8 @@ class StatementMetadataExtractor:
             if 1 <= d <= 31 and 1 <= mo <= 12:
                 return f"{d:02d}/{mo:02d}/{y}", y
 
-        # 7. Mẫu tổng quát: bất kỳ chuỗi DD/MM/YYYY nào (loại trừ ngày ban hành TT200: 22/12/2014)
-        m = re.search(r"\b(3[01]|0[1-9]|[12]\d)[/-](0[1-9]|1[0-2])[/-]((?:19|20)\d{2})\b", text_clean)
+        # 7. Mẫu tổng quát: bất kỳ chuỗi DD/MM/YYYY hoặc DD.MM.YYYY nào (loại trừ ngày ban hành TT200: 22/12/2014)
+        m = re.search(r"\b(3[01]|0[1-9]|[12]\d)[/.-](0[1-9]|1[0-2])[/.-]((?:19|20)\d{2})\b", text_clean)
         if m:
             d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
             if f"{d:02d}/{mo:02d}/{y}" != "22/12/2014":

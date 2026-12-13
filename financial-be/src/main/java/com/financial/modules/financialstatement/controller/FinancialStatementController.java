@@ -77,6 +77,34 @@ public class FinancialStatementController {
                 .body(ApiResponse.success("Financial statement uploaded and queued for processing", response));
     }
 
+    @PostMapping("/manual")
+    @ResponseStatus(HttpStatus.CREATED)
+    @Operation(
+            summary = "Create manual-entry financial statement",
+            description = "Creates a free financial statement without file upload or OCR, pre-populated with standard indicator template items in REVIEWING_DATA status so the user can enter values directly at Step 3."
+    )
+    @ApiResponses(value = {
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "201", description = "Manual financial statement created successfully"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Unauthorized - JWT required"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Loan application or company not found")
+    })
+    public ResponseEntity<ApiResponse<FinancialStatementUploadResponse>> createManualFinancialStatement(
+            @AuthenticationPrincipal UserPrincipal userPrincipal,
+            @Parameter(description = "ID hồ sơ yêu cầu vay vốn gắn với BCTC này", example = "5")
+            @RequestParam(value = "loanApplicationId", required = false) Long loanApplicationId,
+            @Parameter(description = "Accounting standard: TT200, TT133, or TT99", example = "TT200")
+            @RequestParam(value = "accountingStandard", required = false, defaultValue = "TT200") String accountingStandard,
+            @Parameter(description = "Reporting period", example = "current")
+            @RequestParam(value = "period", required = false, defaultValue = "current") String period) {
+
+        FinancialStatementUploadResponse response = financialStatementService.createManualStatement(
+                userPrincipal.getId(), loanApplicationId, period, accountingStandard
+        );
+        return ResponseEntity
+                .status(HttpStatus.CREATED)
+                .body(ApiResponse.success("Manual financial statement created successfully", response));
+    }
+
     @PostMapping("/{id}/extract")
     @ResponseStatus(HttpStatus.ACCEPTED)
     @Operation(
