@@ -250,6 +250,45 @@ class FinancialStatementControllerTest {
     }
 
     @Test
+    @DisplayName("POST /api/financial-statements/{id}/confirm with period payload updates period and returns 200 OK")
+    void confirmData_WithPeriodPayload_Success() throws Exception {
+        sampleResponse.setProcessingStatus(FinancialStatementStatus.DATA_CONFIRMED);
+        sampleResponse.setFiscalYear(2026);
+        sampleResponse.setPeriod("Quý 1/2026");
+        sampleResponse.setAsOfDate(java.time.LocalDate.of(2026, 3, 31));
+        sampleResponse.setCurrentPeriodLabel("31/03/2026");
+        sampleResponse.setPreviousPeriodLabel("01/01/2026");
+
+        FinancialStatementConfirmRequest req = FinancialStatementConfirmRequest.builder()
+                .fiscalYear(2026)
+                .period("Quý 1/2026")
+                .asOfDate(java.time.LocalDate.of(2026, 3, 31))
+                .currentPeriodLabel("31/03/2026")
+                .previousPeriodLabel("01/01/2026")
+                .build();
+
+        when(statementService.confirmFinancialData(1L, 100L, req)).thenReturn(sampleResponse);
+
+        mockMvc.perform(post("/api/financial-statements/100/confirm")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "fiscalYear": 2026,
+                                  "period": "Quý 1/2026",
+                                  "asOfDate": "2026-03-31",
+                                  "currentPeriodLabel": "31/03/2026",
+                                  "previousPeriodLabel": "01/01/2026"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.fiscalYear").value(2026))
+                .andExpect(jsonPath("$.data.period").value("Quý 1/2026"))
+                .andExpect(jsonPath("$.data.currentPeriodLabel").value("31/03/2026"))
+                .andExpect(jsonPath("$.data.previousPeriodLabel").value("01/01/2026"));
+    }
+
+    @Test
     @DisplayName("POST /api/financial-statements/{id}/cancel returns 200 OK with cancellation response")
     void cancelProcessing_Success() throws Exception {
         sampleStatusResponse.setStatus(FinancialStatementStatus.CANCELLED);

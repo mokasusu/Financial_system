@@ -230,9 +230,12 @@ public class FinancialStatementController {
     })
     public ResponseEntity<ApiResponse<FinancialStatementResponse>> confirmData(
             @AuthenticationPrincipal UserPrincipal userPrincipal,
-            @PathVariable Long id) {
+            @PathVariable Long id,
+            @Valid @RequestBody(required = false) FinancialStatementConfirmRequest request) {
 
-        FinancialStatementResponse response = financialStatementService.confirmFinancialData(userPrincipal.getId(), id);
+        FinancialStatementResponse response = request != null
+                ? financialStatementService.confirmFinancialData(userPrincipal.getId(), id, request)
+                : financialStatementService.confirmFinancialData(userPrincipal.getId(), id);
         return ResponseEntity.ok(ApiResponse.success("Financial statement data confirmed successfully", response));
     }
 

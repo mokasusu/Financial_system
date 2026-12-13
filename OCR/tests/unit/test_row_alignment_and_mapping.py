@@ -63,25 +63,27 @@ class TestRowAlignmentAndFinancialMapping:
         assert item.previous_period_value == Decimal("-920681738")
         assert item.mapping_status == MappingStatus.MAPPED
 
-    # Case 3: Giá trị âm được biểu diễn trong ngoặc đơn
+    # Case 3: Giá trị âm được biểu diễn trong ngoặc đơn (chỉ âm khi đủ cặp ngoặc)
     def test_case_3_negative_values_in_parentheses(self):
-        # Standard balanced parentheses
+        # Standard balanced parentheses -> negative
         res1 = AccountingNumberNormalizer.parse("(849.021.293)")
         assert res1.is_valid is True
         assert res1.is_negative is True
         assert res1.value == Decimal("-849021293")
 
-        # Cut-off OCR open parenthesis (common in scanned right-column cutoffs)
+        # Single unmatched open parenthesis (OCR table border noise) -> positive with warning
         res2 = AccountingNumberNormalizer.parse("(22.332.866.679")
         assert res2.is_valid is True
-        assert res2.is_negative is True
-        assert res2.value == Decimal("-22332866679")
+        assert res2.is_negative is False
+        assert res2.value == Decimal("22332866679")
+        assert any("ngoặc mở đơn lẻ" in w for w in res2.warnings)
 
-        # Cut-off trailing parenthesis
+        # Single unmatched closing parenthesis (OCR table border noise) -> positive with warning
         res3 = AccountingNumberNormalizer.parse("920.681.738)")
         assert res3.is_valid is True
-        assert res3.is_negative is True
-        assert res3.value == Decimal("-920681738")
+        assert res3.is_negative is False
+        assert res3.value == Decimal("920681738")
+        assert any("ngoặc đóng đơn lẻ" in w for w in res3.warnings)
 
     # Case 4: Hai dòng liên tiếp có tên chứa cùng từ khóa 'kinh doanh'
     def test_case_4_consecutive_rows_with_same_keyword(self, parser):

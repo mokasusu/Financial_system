@@ -174,25 +174,50 @@ class AccountingNumberNormalizer:
             )
 
         # Trường hợp 3: Số âm kế toán trong dấu ngoặc đơn hoặc có dấu trừ
+        # Chỉ coi là số âm khi có đủ cặp ngoặc tròn (...) hoặc có dấu trừ tường minh (- / −).
+        # Không tự ý gán âm với ngoặc đơn lẻ / ngoặc vuông do nhiễu OCR viền bảng.
         is_negative = False
+        extra_warnings: List[str] = []
         text_to_parse = re.sub(r"[\*#\^]+$", "", text_to_parse).strip()
 
-        paren_match = re.match(r"^\s*[\(\[]\s*(.*?)\s*[\)\]]\s*$", text_to_parse)
+        paren_match = re.match(r"^\s*\(\s*(.*?)\s*\)\s*$", text_to_parse)
+        bracket_match = re.match(r"^\s*\[\s*(.*?)\s*\]\s*$", text_to_parse)
         if paren_match:
+            inner = paren_match.group(1).strip()
+            if inner in cls.DASH_CHARS:
+                dash_val = Decimal("0") if treat_dash_as_zero else None
+                return ParsedNumber(
+                    value=dash_val,
+                    is_valid=treat_dash_as_zero,
+                    status=NumberStatus.DASH_NOT_APPLICABLE,
+                    raw_text=raw_text,
+                    unit=detected_unit,
+                    warnings=["Dấu gạch ngang trong ngoặc '(-)' được xử lý như 0 / không phát sinh"],
+                )
             is_negative = True
-            text_to_parse = paren_match.group(1)
+            text_to_parse = inner
+        elif bracket_match:
+            text_to_parse = bracket_match.group(1).strip()
+            extra_warnings.append(
+                f"Phát hiện ngoặc vuông trong '{raw_text}' (nghi nhiễu OCR viền bảng); giữ giá trị dương"
+            )
         elif text_to_parse.startswith("(") or text_to_parse.startswith("["):
-            is_negative = True
-            text_to_parse = text_to_parse[1:]
+            text_to_parse = text_to_parse[1:].strip()
+            extra_warnings.append(
+                f"Phát hiện dấu ngoặc mở đơn lẻ trong '{raw_text}' (nhiễu OCR); giữ giá trị dương thay vì gán âm"
+            )
         elif text_to_parse.endswith(")") or text_to_parse.endswith("]"):
+            text_to_parse = text_to_parse[:-1].strip()
+            extra_warnings.append(
+                f"Phát hiện dấu ngoặc đóng đơn lẻ trong '{raw_text}' (nhiễu OCR); giữ giá trị dương thay vì gán âm"
+            )
+
+        if text_to_parse.startswith("-") or text_to_parse.startswith("−"):
             is_negative = True
-            text_to_parse = text_to_parse[:-1]
-        elif text_to_parse.startswith("-") or text_to_parse.startswith("−"):
-            is_negative = True
-            text_to_parse = text_to_parse[1:]
+            text_to_parse = text_to_parse[1:].strip()
         elif text_to_parse.endswith("-") or text_to_parse.endswith("−"):
             is_negative = True
-            text_to_parse = text_to_parse[:-1]
+            text_to_parse = text_to_parse[:-1].strip()
 
         # Loại bỏ các ghi chú thuyết minh trong ngoặc vuông hoặc tròn thừa
         text_to_parse = re.sub(r"\[.*?\]|\(.*?\)", "", text_to_parse)
@@ -205,6 +230,8 @@ class AccountingNumberNormalizer:
 
         # Chuẩn hóa dấu phân cách hàng nghìn và thập phân
         clean_num_str, warnings = cls._resolve_separators(text_to_parse, decimal_convention)
+        if extra_warnings:
+            warnings = extra_warnings + warnings
         if clean_num_str is None:
             return ParsedNumber(
                 value=None,
@@ -217,8 +244,10 @@ class AccountingNumberNormalizer:
 
         try:
             val = Decimal(clean_num_str)
-            if is_negative:
+            if is_negative and val != Decimal("0"):
                 val = -val
+            elif val == Decimal("0"):
+                is_negative = False
 
             multiplier = Decimal("1")
             ret_unit = detected_unit

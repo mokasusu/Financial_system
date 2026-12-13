@@ -81,3 +81,11 @@ export interface StatementStatusResponse {
   processingProgress?: number;
 }
 
+export interface ConfirmStatementPeriodPayload {
+  fiscalYear?: number;
+  period?: string;
+  asOfDate?: string;
+  currentPeriodLabel?: string;
+  previousPeriodLabel?: string;
+}
+

@@ -1,6 +1,7 @@
 import { apiClient } from "@/lib/api-client";
 import type { ApiResponse, PageResponse } from "@/types/api";
 import type {
+  ConfirmStatementPeriodPayload,
   FinancialStatement,
   StatementItem,
   StatementUploadResponse,
@@ -112,9 +113,13 @@ export const statementService = {
     return response.data.data || [];
   },
 
-  confirm: async (id: number): Promise<FinancialStatement> => {
+  confirm: async (
+    id: number,
+    payload?: ConfirmStatementPeriodPayload
+  ): Promise<FinancialStatement> => {
     const response = await apiClient.post<ApiResponse<FinancialStatement>>(
-      `/api/financial-statements/${id}/confirm`
+      `/api/financial-statements/${id}/confirm`,
+      payload ?? {}
     );
     if (!response.data.data) {
       throw new Error(response.data.message || "Xác nhận chốt số liệu thất bại");

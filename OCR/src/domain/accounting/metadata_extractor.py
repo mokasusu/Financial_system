@@ -7,10 +7,57 @@ Module này cung cấp bộ trích xuất thông minh (StatementMetadataExtracto
 - Nhận diện tiêu đề cột kỳ này / kỳ trước từ dòng tiêu đề bảng.
 - Bóc tách tên doanh nghiệp lập báo cáo kết hợp bộ lọc loại trừ hãng kiểm toán độc lập (Auditor Blacklist).
 """
+from dataclasses import dataclass
 import re
 from typing import List, Optional, Tuple
 
 from src.domain.accounting.normalizer import AccountingNumberNormalizer
+
+
+@dataclass
+class TableColumnSchema:
+    """Sơ đồ ánh xạ vị trí cột động cho một bảng Báo cáo Tài chính.
+
+    Hỗ trợ nhận diện chính xác cột chỉ tiêu, mã số, thuyết minh, kỳ hiện tại và kỳ trước
+    ngay cả khi thứ tự cột thay đổi (VD: Số đầu năm đứng trước Số cuối năm, Mã số đứng đầu,
+    hoặc bảng có thêm cột Chênh lệch / Tỷ lệ / nhiều năm).
+    """
+
+    label_col: Optional[int] = None
+    code_col: Optional[int] = None
+    note_col: Optional[int] = None
+    stt_col: Optional[int] = None
+    current_col: Optional[int] = None
+    previous_col: Optional[int] = None
+    ignored_numeric_cols: Tuple[int, ...] = ()
+    current_num_pos: int = 0
+    previous_num_pos: Optional[int] = 1
+    total_numeric_cols: int = 2
+    current_header: Optional[str] = None
+    previous_header: Optional[str] = None
+    num_cols: int = 0
+
+    def has_period_columns(self) -> bool:
+        """Trả về True nếu sơ đồ đã xác định được ít nhất một cột kỳ báo cáo."""
+        return self.current_header is not None or self.current_col is not None
+
+    def merge_with(self, other: "TableColumnSchema") -> "TableColumnSchema":
+        """Hợp nhất sơ đồ từ hai dòng tiêu đề liên tiếp (header 2 tầng)."""
+        return TableColumnSchema(
+            label_col=other.label_col if other.label_col is not None else self.label_col,
+            code_col=other.code_col if other.code_col is not None else self.code_col,
+            note_col=other.note_col if other.note_col is not None else self.note_col,
+            stt_col=other.stt_col if other.stt_col is not None else self.stt_col,
+            current_col=other.current_col if other.current_col is not None else self.current_col,
+            previous_col=other.previous_col if other.previous_col is not None else self.previous_col,
+            ignored_numeric_cols=other.ignored_numeric_cols or self.ignored_numeric_cols,
+            current_num_pos=other.current_num_pos if other.has_period_columns() else self.current_num_pos,
+            previous_num_pos=other.previous_num_pos if other.has_period_columns() else self.previous_num_pos,
+            total_numeric_cols=other.total_numeric_cols if other.has_period_columns() else self.total_numeric_cols,
+            current_header=other.current_header or self.current_header,
+            previous_header=other.previous_header or self.previous_header,
+            num_cols=max(self.num_cols, other.num_cols),
+        )
 
 # Danh sách đen các đơn vị và từ khóa kiểm toán độc lập để tránh nhận diện nhầm là doanh nghiệp lập BCTC
 AUDITOR_BLACKLIST = [
@@ -258,8 +305,335 @@ class StatementMetadataExtractor:
         return None, None
 
     @staticmethod
-    def detect_column_headers(row_cells: List[str], context: str) -> Tuple[Optional[str], Optional[str]]:
+    def _quarter_to_int(q_str: str) -> int:
+        """Chuyển ký hiệu quý ('1'-'4' hoặc 'I'-'IV') sang số nguyên 1..4."""
+        q_up = q_str.strip().upper()
+        mapping = {"1": 1, "2": 2, "3": 3, "4": 4, "I": 1, "II": 2, "III": 3, "IV": 4}
+        return mapping.get(q_up, 0)
+
+    @classmethod
+    def detect_column_schema(cls, row_cells: List[str], context: str) -> Optional[TableColumnSchema]:
+        """Phân tích dòng tiêu đề bảng BCTC để xây dựng sơ đồ vị trí cột động.
+
+        Hỗ trợ nhận diện chính xác cột Chỉ tiêu, Mã số, Thuyết minh, Kỳ hiện tại và Kỳ trước
+        bất kể thứ tự cột trong bảng (VD: Số đầu năm đứng trước Số cuối năm, Mã số ở cột 0,
+        hoặc có thêm cột Chênh lệch / Tăng giảm / nhiều kỳ).
+
+        Args:
+            row_cells (List[str]): Danh sách các ô văn bản (giữ nguyên vị trí cột).
+            context (str): Ngữ cảnh báo cáo ('balance_sheet', 'income_statement', 'cash_flow').
+
+        Returns:
+            Optional[TableColumnSchema]: Sơ đồ cột nếu dòng là tiêu đề bảng, ngược lại None.
+        """
+        if not row_cells:
+            return None
+
+        cleaned_cells = [str(c).strip() if c is not None else "" for c in row_cells]
+        row_text = " ".join(c for c in cleaned_cells if c)
+        if not row_text:
+            return None
+
+        l_row = row_text.lower()
+        u_row = AccountingNumberNormalizer.strip_accents(l_row)
+
+        # Bỏ qua dòng dữ liệu đã chứa số tiền phân cách hàng nghìn (VD: 1.234.567)
+        if any(re.search(r"\b\d{1,3}(?:[.,]\d{3}){2,}\b", c) for c in cleaned_cells):
+            return None
+
+        # Bỏ qua các dòng tiêu đề chung văn bản hành chính
+        if any(t in l_row for t in ["báo cáo", "báo cáo tài chính", "bộ tài chính", "thông tư", "ban hành", "mẫu số", "mẫu b"]):
+            has_col_signal = ("mã số" in l_row or "ma so" in u_row or "chỉ tiêu" in l_row or "chi tieu" in u_row)
+            has_date_or_period = bool(
+                re.search(r"\d{1,2}[/-]\d{1,2}[/-]\d{4}", row_text)
+                or any(k in u_row for k in ["cuoi nam", "dau nam", "cuoi ky", "dau ky", "nam nay", "nam truoc", "ky nay", "ky truoc"])
+            )
+            if not (has_col_signal and has_date_or_period):
+                return None
+
+        label_col: Optional[int] = None
+        code_col: Optional[int] = None
+        note_col: Optional[int] = None
+        stt_col: Optional[int] = None
+
+        # Danh sách các cột mang giá trị số/kỳ theo đúng thứ tự trái -> phải:
+        # Mỗi phần tử: (kind, col_idx, label, sort_key)
+        # kind in {"date", "quarter", "year", "kw_current", "kw_previous", "ignored"}
+        numeric_entries: List[Tuple[str, Optional[int], str, Optional[Tuple[int, ...]]]] = []
+        structural_hits = 0
+
+        for idx, cell in enumerate(cleaned_cells):
+            if not cell:
+                continue
+            c_low = cell.lower()
+            c_un = AccountingNumberNormalizer.strip_accents(c_low)
+
+            # 1. Nhận diện các cột cấu trúc (STT, Mã số, Thuyết minh, Chỉ tiêu)
+            if stt_col is None and c_un in {"stt", "tt", "no", "no."}:
+                stt_col = idx
+                structural_hits += 1
+                continue
+            if code_col is None and (
+                c_un in {"ma so", "ms", "code", "ma chi tieu", "ma"}
+                or re.search(r"\bma\s*so\b", c_un)
+            ):
+                # Nếu ô bị gộp nhiều tiêu đề (VD: "Mã số Thuyết minh 31/12/2025"), không continue
+                if len(c_un) <= 15:
+                    code_col = idx
+                    structural_hits += 1
+                    continue
+            if note_col is None and (
+                c_un in {"thuyet minh", "tm", "note", "notes", "ghi chu", "t.minh"}
+                or re.search(r"\bthuyet\s*minh\b", c_un)
+            ):
+                if len(c_un) <= 20:
+                    note_col = idx
+                    structural_hits += 1
+                    continue
+            if label_col is None and any(
+                k in c_un
+                for k in [
+                    "chi tieu", "tai san", "nguon von", "khoan muc",
+                    "noi dung", "items", "description", "assets", "liabilities",
+                ]
+            ):
+                # Đảm bảo không phải ô tiêu đề kỳ (VD: không chứa ngày hoặc 'cuối năm')
+                if not re.search(r"\d{1,2}[/.-]\d{1,2}[/.-](?:19|20)\d{2}", cell) and not any(
+                    k in c_un for k in ["cuoi nam", "dau nam", "cuoi ky", "dau ky", "nam nay", "nam truoc"]
+                ):
+                    label_col = idx
+                    structural_hits += 1
+                    continue
+
+            # 2. Nhận diện cột số phụ/nhiễu (Chênh lệch, Tăng/Giảm, Tỷ trọng, %, Kế hoạch)
+            if any(
+                k in c_un
+                for k in [
+                    "chenh lech", "tang giam", "tang/giam", "bien dong",
+                    "ty trong", "ty le", "ke hoach", "so sanh", "so voi", "%",
+                ]
+            ):
+                numeric_entries.append(("ignored", idx, cell, None))
+                continue
+
+            # 3. Nhận diện ngày DD/MM/YYYY trong ô
+            cell_dates = list(re.finditer(r"\b(\d{1,2})[/.-](\d{1,2})[/.-]((?:19|20)\d{2})\b", cell))
+            if cell_dates:
+                for m in cell_dates:
+                    d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                    if 1 <= d <= 31 and 1 <= mo <= 12:
+                        numeric_entries.append(
+                            ("date", idx if len(cell_dates) == 1 else None, f"{d:02d}/{mo:02d}/{y}", (y, mo, d))
+                        )
+                continue
+
+            # 4. Nhận diện quý 'Quý X/YYYY'
+            cell_quarters = list(
+                re.finditer(r"quý\s*(\d|\b[IVXLCDM]+\b)[/-]?\s*(?:năm\s*)?((?:19|20)\d{2})", cell, re.I)
+            )
+            if not cell_quarters:
+                cell_quarters = list(
+                    re.finditer(r"quy\s*(\d|\b[IVXLCDM]+\b)[/-]?\s*(?:nam\s*)?((?:19|20)\d{2})", c_un, re.I)
+                )
+            if cell_quarters:
+                for m in cell_quarters:
+                    q_raw, y = m.group(1), int(m.group(2))
+                    q_num = cls._quarter_to_int(q_raw)
+                    numeric_entries.append(
+                        ("quarter", idx if len(cell_quarters) == 1 else None, f"Quý {q_raw}/{y}", (y, q_num))
+                    )
+                continue
+
+            # 5. Nhận diện năm 'Năm YYYY' hoặc ô chỉ chứa năm độc lập '2025'
+            cell_years = list(re.finditer(r"\bnăm\s+((?:19|20)\d{2})\b", cell, re.I))
+            if not cell_years:
+                cell_years = list(re.finditer(r"\bnam\s+((?:19|20)\d{2})\b", c_un, re.I))
+            if cell_years:
+                for m in cell_years:
+                    y = int(m.group(1))
+                    if y != 2014:
+                        numeric_entries.append(
+                            ("year", idx if len(cell_years) == 1 else None, f"Năm {y}", (y,))
+                        )
+                continue
+
+            standalone_year = re.fullmatch(r"((?:19|20)\d{2})", cell)
+            if standalone_year:
+                y = int(standalone_year.group(1))
+                if 1990 <= y <= 2100 and y != 2014:
+                    numeric_entries.append(("year", idx, f"Năm {y}", (y,)))
+                continue
+
+            # 6. Nhận diện từ khóa kỳ hiện tại / kỳ trước trong ô
+            has_cur_kw = any(
+                k in c_un
+                for k in ["cuoi nam", "cuoi ky", "nam nay", "ky nay", "quy nay", "closing", "ending", "current"]
+            )
+            has_prev_kw = any(
+                k in c_un
+                for k in ["dau nam", "dau ky", "nam truoc", "ky truoc", "quy truoc", "opening", "beginning", "previous", "prior"]
+            )
+            if has_cur_kw and not has_prev_kw:
+                if "cuoi nam" in c_un:
+                    lbl = "Số cuối năm"
+                elif "cuoi ky" in c_un:
+                    lbl = "Số cuối kỳ"
+                elif "nam nay" in c_un:
+                    lbl = "Năm nay"
+                elif "ky nay" in c_un:
+                    lbl = "Kỳ này"
+                elif "quy nay" in c_un:
+                    lbl = "Quý này"
+                else:
+                    lbl = cell
+                numeric_entries.append(("kw_current", idx, lbl, None))
+                continue
+            if has_prev_kw and not has_cur_kw:
+                if "dau nam" in c_un:
+                    lbl = "Số đầu năm"
+                elif "dau ky" in c_un:
+                    lbl = "Số đầu kỳ"
+                elif "nam truoc" in c_un:
+                    lbl = "Năm trước"
+                elif "ky truoc" in c_un:
+                    lbl = "Kỳ trước"
+                elif "quy truoc" in c_un:
+                    lbl = "Quý trước"
+                else:
+                    lbl = cell
+                numeric_entries.append(("kw_previous", idx, lbl, None))
+                continue
+
+        # Chọn cột kỳ hiện tại và kỳ trước từ danh sách numeric_entries
+        current_entry: Optional[Tuple[int, str, Optional[int], str, Optional[Tuple[int, ...]]]] = None
+        previous_entry: Optional[Tuple[int, str, Optional[int], str, Optional[Tuple[int, ...]]]] = None
+
+        indexed_entries = [(pos, *entry) for pos, entry in enumerate(numeric_entries)]
+        ignored_cols = tuple(
+            col_idx for _, kind, col_idx, _, _ in indexed_entries if kind == "ignored" and col_idx is not None
+        )
+
+        # Ưu tiên A: Cặp từ khóa tường minh (Số cuối năm / Số đầu năm, Năm nay / Năm trước...)
+        kw_cur = [e for e in indexed_entries if e[1] == "kw_current"]
+        kw_prev = [e for e in indexed_entries if e[1] == "kw_previous"]
+        if kw_cur or kw_prev:
+            if kw_cur:
+                current_entry = kw_cur[0]
+            if kw_prev:
+                previous_entry = kw_prev[0]
+
+        # Ưu tiên B: Các mốc thời gian so sánh được (date, quarter, year)
+        if current_entry is None and previous_entry is None:
+            for kind in ("date", "quarter", "year"):
+                typed = [e for e in indexed_entries if e[1] == kind]
+                if not typed:
+                    continue
+                if len(typed) >= 2:
+                    # Báo cáo quý 4 cột (VD: Quý 1/2026, Quý 1/2025, Lũy kế 2026, Lũy kế 2025):
+                    # nếu có >= 4 mốc và 2 mốc đầu đã khác nhau, ưu tiên cặp kỳ đầu tiên.
+                    pair_pool = typed[:2] if (len(typed) >= 4 and typed[0][4] != typed[1][4]) else typed
+                    sorted_by_time = sorted(pair_pool, key=lambda e: e[4] or (), reverse=True)
+                    current_entry = sorted_by_time[0]
+                    # Chọn mốc trước khác mốc hiện tại nếu có
+                    for cand in sorted_by_time[1:]:
+                        if cand[0] != current_entry[0]:
+                            previous_entry = cand
+                            break
+                    break
+                elif len(typed) == 1:
+                    has_header_context = structural_hits > 0 or "don vi tinh" in u_row
+                    if has_header_context:
+                        current_entry = typed[0]
+                        break
+
+        # Nếu có năm độc lập (VD: 2024) nhưng chỉ có 1 cột và không có từ khóa tiêu đề -> không phải header
+        if (
+            current_entry is not None
+            and previous_entry is None
+            and structural_hits == 0
+            and "don vi tinh" not in u_row
+        ):
+            return None
+
+        # Trường hợp không nhận diện được cột kỳ theo từng ô nhưng có cặp từ khóa nằm trong cùng 1 chuỗi
+        if current_entry is None and previous_entry is None:
+            kw_pairs = [
+                ("cuoi nam", "dau nam", "Số cuối năm", "Số đầu năm"),
+                ("cuoi ky", "dau nam", "Số cuối kỳ", "Số đầu năm"),
+                ("cuoi ky", "dau ky", "Số cuối kỳ", "Số đầu kỳ"),
+                ("nam nay", "nam truoc", "Năm nay", "Năm trước"),
+                ("ky nay", "ky truoc", "Kỳ này", "Kỳ trước"),
+            ]
+            for cur_k, prev_k, cur_lbl, prev_lbl in kw_pairs:
+                if cur_k in u_row and prev_k in u_row:
+                    cur_pos_str = u_row.find(cur_k)
+                    prev_pos_str = u_row.find(prev_k)
+                    is_reversed = prev_pos_str < cur_pos_str
+                    return TableColumnSchema(
+                        label_col=label_col,
+                        code_col=code_col,
+                        note_col=note_col,
+                        stt_col=stt_col,
+                        current_num_pos=1 if is_reversed else 0,
+                        previous_num_pos=0 if is_reversed else 1,
+                        total_numeric_cols=2,
+                        current_header=cur_lbl,
+                        previous_header=prev_lbl,
+                        num_cols=len(cleaned_cells),
+                    )
+
+        # Trường hợp chỉ có cột cấu trúc (header tầng 1: Chỉ tiêu | Mã số | Thuyết minh)
+        if current_entry is None and previous_entry is None:
+            if structural_hits >= 2:
+                return TableColumnSchema(
+                    label_col=label_col,
+                    code_col=code_col,
+                    note_col=note_col,
+                    stt_col=stt_col,
+                    num_cols=len(cleaned_cells),
+                )
+            return None
+
+        cur_header = current_entry[3] if current_entry else None
+        prev_header = previous_entry[3] if previous_entry else None
+        cur_col = current_entry[2] if current_entry else None
+        prev_col = previous_entry[2] if previous_entry else None
+        cur_num_pos = current_entry[0] if current_entry else 0
+        prev_num_pos = previous_entry[0] if previous_entry else (1 if cur_num_pos == 0 else 0)
+
+        # Bảo lưu hành vi: B02-DN chỉ ghi 1 cột 'Năm YYYY' thì suy diễn cột so sánh là 'Năm YYYY-1'
+        if (
+            cur_header
+            and prev_header is None
+            and context == "income_statement"
+            and current_entry is not None
+            and current_entry[1] == "year"
+            and current_entry[4]
+        ):
+            prev_header = f"Năm {current_entry[4][0] - 1}"
+
+        return TableColumnSchema(
+            label_col=label_col,
+            code_col=code_col,
+            note_col=note_col,
+            stt_col=stt_col,
+            current_col=cur_col,
+            previous_col=prev_col,
+            ignored_numeric_cols=ignored_cols,
+            current_num_pos=cur_num_pos,
+            previous_num_pos=prev_num_pos if previous_entry is not None or prev_header is not None else None,
+            total_numeric_cols=max(len(numeric_entries), 1),
+            current_header=cur_header,
+            previous_header=prev_header,
+            num_cols=len(cleaned_cells),
+        )
+
+    @classmethod
+    def detect_column_headers(cls, row_cells: List[str], context: str) -> Tuple[Optional[str], Optional[str]]:
         """Nhận diện tên nhãn tiêu đề cột kỳ này và kỳ trước từ một dòng bảng BCTC.
+
+        Tự động chuẩn hóa thứ tự (kỳ hiện tại trước, kỳ trước sau) ngay cả khi bảng đặt
+        cột Số đầu năm / Năm trước ở bên trái cột Số cuối năm / Năm nay.
 
         Args:
             row_cells (List[str]): Danh sách các ô văn bản trong một dòng.
@@ -268,57 +642,9 @@ class StatementMetadataExtractor:
         Returns:
             Tuple[Optional[str], Optional[str]]: (Tên cột kỳ hiện tại, Tên cột kỳ so sánh trước).
         """
-        row_text = " ".join(str(c).strip() for c in row_cells if c is not None)
-        if not row_text.strip():
-            return None, None
-
-        l_row = row_text.lower()
-        # Bỏ qua các dòng tiêu đề chung văn bản hành chính
-        if any(t in l_row for t in ["báo cáo", "báo cáo tài chính", "bộ tài chính", "thông tư", "ban hành", "mẫu số", "mẫu b"]):
-            if not ("mã số" in l_row and re.search(r"\d{1,2}[/-]\d{1,2}[/-]\d{4}", row_text)):
-                return None, None
-
-        # 1. Tìm các ngày tháng định dạng DD/MM/YYYY trong dòng
-        date_matches = re.finditer(r"\b(\d{1,2})[/.-](\d{1,2})[/.-]((?:19|20)\d{2})\b", row_text)
-        found_dates: List[str] = []
-        for m in date_matches:
-            d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            if 1 <= d <= 31 and 1 <= mo <= 12:
-                found_dates.append(f"{d:02d}/{mo:02d}/{y}")
-
-        if len(found_dates) >= 2:
-            return found_dates[0], found_dates[1]
-        elif len(found_dates) == 1 and context == "balance_sheet":
-            if any(k in l_row for k in ["mã số", "thuyết minh", "chỉ tiêu", "đơn vị tính"]):
-                return found_dates[0], None
-
-        # 2. Tìm các năm 'Năm YYYY'
-        years = re.findall(r"\bnăm\s+((?:19|20)\d{2})\b", row_text, re.I)
-        if len(years) >= 2:
-            return f"Năm {years[0]}", f"Năm {years[1]}"
-        elif len(years) == 1 and context == "income_statement":
-            if any(k in l_row for k in ["chỉ tiêu", "mã số", "thuyết minh", "đơn vị tính"]):
-                y = int(years[0])
-                if y != 2014:
-                    return f"Năm {y}", f"Năm {y - 1}"
-
-        # 3. Tìm các quý 'Quý X/YYYY'
-        q_matches = re.findall(r"quý\s*(\d|\b[IVXLCDM]+\b)[/-]?\s*(?:năm\s*)?((?:19|20)\d{2})", row_text, re.I)
-        if len(q_matches) >= 2:
-            return f"Quý {q_matches[0][0]}/{q_matches[0][1]}", f"Quý {q_matches[1][0]}/{q_matches[1][1]}"
-
-        # 4. Tìm các cặp nhãn chữ kế toán kinh điển
-        if "cuối năm" in l_row and "đầu năm" in l_row:
-            return "Số cuối năm", "Số đầu năm"
-        if "cuối kỳ" in l_row and "đầu năm" in l_row:
-            return "Số cuối kỳ", "Số đầu năm"
-        if "cuối kỳ" in l_row and "đầu kỳ" in l_row:
-            return "Số cuối kỳ", "Số đầu kỳ"
-        if "năm nay" in l_row and "năm trước" in l_row:
-            return "Năm nay", "Năm trước"
-        if "kỳ này" in l_row and "kỳ trước" in l_row:
-            return "Kỳ này", "Kỳ trước"
-
+        schema = cls.detect_column_schema(row_cells, context)
+        if schema and (schema.current_header or schema.previous_header):
+            return schema.current_header, schema.previous_header
         return None, None
 
     @classmethod

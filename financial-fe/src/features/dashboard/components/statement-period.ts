@@ -6,11 +6,15 @@ export function getPeriodInfo(
     "currentPeriodLabel" | "period" | "fiscalYear" | "id"
   >
 ) {
-  const rawPeriod = statement.currentPeriodLabel || statement.period || "";
+  const rawPeriod = statement.period || statement.currentPeriodLabel || "";
+  const combinedPeriodText = [statement.period, statement.currentPeriodLabel]
+    .filter(Boolean)
+    .join(" ")
+    .trim();
   const periodText = rawPeriod.trim();
   const quarterMatch =
-    periodText.match(/(?:Q|QUÝ)\s*(IV|III|II|I|[1-4])\s*[/-]?\s*(20\d{2})/i) ||
-    periodText.match(/(20\d{2})\s*[/-]?\s*(?:Q|QUÝ)\s*(IV|III|II|I|[1-4])/i);
+    combinedPeriodText.match(/(?:Q|QUÝ)\s*(IV|III|II|I|[1-4])\s*[/-]?\s*(20\d{2})/i) ||
+    combinedPeriodText.match(/(20\d{2})\s*[/-]?\s*(?:Q|QUÝ)\s*(IV|III|II|I|[1-4])/i);
 
   if (quarterMatch) {
     const year = /^\d{4}$/.test(quarterMatch[1])

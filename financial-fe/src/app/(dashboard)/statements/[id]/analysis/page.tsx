@@ -38,6 +38,7 @@ import {
   Edit3,
   Check,
   RotateCcw,
+  Calendar,
 } from "lucide-react";
 
 interface AnalysisPageProps {
@@ -57,6 +58,111 @@ interface StatementItemDraft {
   previousValue?: number | string;
   isDraftModified?: boolean;
 }
+
+type ReportPeriodType = "ANNUAL" | "QUARTERLY";
+
+const ROMAN_QUARTER_MAP: Record<string, number> = {
+  I: 1,
+  II: 2,
+  III: 3,
+  IV: 4,
+};
+
+interface ParsedVietnameseDate {
+  day: number;
+  month: number;
+  year: number;
+  display: string;
+  iso: string;
+}
+
+const parseVietnameseDate = (text?: string | null): ParsedVietnameseDate | null => {
+  if (!text) return null;
+  const trimmed = text.trim();
+
+  // Match DD/MM/YYYY or D/M/YYYY (or with '-')
+  const vnMatch = trimmed.match(/\b(\d{1,2})[/.-](\d{1,2})[/.-]((?:19|20)\d{2})\b/);
+  let day: number;
+  let month: number;
+  let year: number;
+
+  if (vnMatch) {
+    day = Number.parseInt(vnMatch[1], 10);
+    month = Number.parseInt(vnMatch[2], 10);
+    year = Number.parseInt(vnMatch[3], 10);
+  } else {
+    // Match ISO YYYY-MM-DD
+    const isoMatch = trimmed.match(/\b((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})\b/);
+    if (!isoMatch) return null;
+    year = Number.parseInt(isoMatch[1], 10);
+    month = Number.parseInt(isoMatch[2], 10);
+    day = Number.parseInt(isoMatch[3], 10);
+  }
+
+  if (year < 1990 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  const dd = String(day).padStart(2, "0");
+  const mm = String(month).padStart(2, "0");
+  return {
+    day,
+    month,
+    year,
+    display: `${dd}/${mm}/${year}`,
+    iso: `${year}-${mm}-${dd}`,
+  };
+};
+
+const getQuarterEndDateDisplay = (quarter: number, year: number): string => {
+  switch (quarter) {
+    case 1:
+      return `31/03/${year}`;
+    case 2:
+      return `30/06/${year}`;
+    case 3:
+      return `30/09/${year}`;
+    default:
+      return `31/12/${year}`;
+  }
+};
+
+const extractQuarterAndYear = (
+  text?: string | null
+): { quarter?: number; year?: number } => {
+  if (!text) return {};
+  const trimmed = text.trim();
+  const qMatch =
+    trimmed.match(
+      /(?:Q|QUÝ|QUY)\s*(IV|III|II|I|[1-4])(?:\s*[/-]|\s+NĂM\s+|\s+)?((?:19|20)\d{2})?/i
+    ) ||
+    trimmed.match(
+      /((?:19|20)\d{2})\s*[/-]?\s*(?:Q|QUÝ|QUY)\s*(IV|III|II|I|[1-4])/i
+    );
+  if (qMatch) {
+    const firstIsYear = /^(?:19|20)\d{2}$/.test(qMatch[1]);
+    const qToken = (firstIsYear ? qMatch[2] : qMatch[1]).toUpperCase();
+    const yToken = firstIsYear ? qMatch[1] : qMatch[2];
+    const quarter = ROMAN_QUARTER_MAP[qToken] ?? Number.parseInt(qToken, 10);
+    const year = yToken ? Number.parseInt(yToken, 10) : undefined;
+    return {
+      quarter: quarter >= 1 && quarter <= 4 ? quarter : undefined,
+      year,
+    };
+  }
+  const yearMatch = trimmed.match(/\b((?:19|20)\d{2})\b/);
+  return {
+    year: yearMatch ? Number.parseInt(yearMatch[1], 10) : undefined,
+  };
+};
 
 const CORE_KPI_DISPLAY = [
   { code: "CURRENT_RATIO", name: "Thanh toán hiện hành" },
@@ -144,13 +250,72 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
   const fileView = useStatementFileUrl(isManualEntry || !statement ? null : statementId);
   const filePreviewUrl = fileView.url;
 
+  // User-confirmed reporting period state in Step 3 (supports DD/MM/YYYY e.g. 31/03/2026 & 01/01/2026)
+  const [reportPeriodType, setReportPeriodType] = useState<ReportPeriodType>("ANNUAL");
+  const [reportQuarter, setReportQuarter] = useState<number>(1);
+  const [currentPeriodDate, setCurrentPeriodDate] = useState<string>("");
+  const [previousPeriodDate, setPreviousPeriodDate] = useState<string>("");
+  const [hasInitializedPeriod, setHasInitializedPeriod] = useState(false);
+
+  useEffect(() => {
+    if (!statement || hasInitializedPeriod) return;
+
+    const curDateParsed =
+      parseVietnameseDate(statement.currentPeriodLabel) ??
+      parseVietnameseDate(statement.asOfDate);
+    const prevDateParsed = parseVietnameseDate(statement.previousPeriodLabel);
+    const curQuarterInfo = extractQuarterAndYear(
+      statement.period || statement.currentPeriodLabel
+    );
+
+    const detectedQuarter =
+      curQuarterInfo.quarter ??
+      (curDateParsed && curDateParsed.month !== 12
+        ? Math.ceil(curDateParsed.month / 3)
+        : undefined);
+    const isQuarterly = detectedQuarter !== undefined;
+
+    const fallbackYear =
+      curDateParsed?.year ??
+      statement.fiscalYear ??
+      curQuarterInfo.year ??
+      new Date().getFullYear();
+
+    const initQuarter = detectedQuarter ?? 1;
+    const initCurrentDate =
+      curDateParsed?.display ??
+      (isQuarterly
+        ? getQuarterEndDateDisplay(initQuarter, fallbackYear)
+        : `31/12/${fallbackYear}`);
+    const initPreviousDate = prevDateParsed?.display ?? `01/01/${fallbackYear}`;
+
+    setReportPeriodType(isQuarterly ? "QUARTERLY" : "ANNUAL");
+    setReportQuarter(initQuarter);
+    setCurrentPeriodDate(initCurrentDate);
+    setPreviousPeriodDate(initPreviousDate);
+    setHasInitializedPeriod(true);
+  }, [statement, hasInitializedPeriod]);
+
+  const parsedCurrentDate = useMemo(
+    () => parseVietnameseDate(currentPeriodDate),
+    [currentPeriodDate]
+  );
+  const parsedPreviousDate = useMemo(
+    () => parseVietnameseDate(previousPeriodDate),
+    [previousPeriodDate]
+  );
+
   const currentPeriodText =
+    parsedCurrentDate?.display ||
+    currentPeriodDate.trim() ||
     statement?.currentPeriodLabel ||
     (statement?.asOfDate
       ? new Date(statement.asOfDate).toLocaleDateString("vi-VN")
-      : "Kỳ này");
+      : "Kỳ hiện tại");
 
   const previousPeriodText =
+    parsedPreviousDate?.display ||
+    previousPeriodDate.trim() ||
     statement?.previousPeriodLabel ||
     (statement?.fiscalYear ? `01/01/${statement.fiscalYear}` : "Kỳ trước");
 
@@ -327,6 +492,26 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
       return;
     }
 
+    const curDate = parseVietnameseDate(currentPeriodDate);
+    const prevDate = parseVietnameseDate(previousPeriodDate);
+    if (!curDate) {
+      setStepError(
+        "Vui lòng nhập ngày Kỳ hiện tại đúng định dạng DD/MM/YYYY (VD: 31/03/2026)."
+      );
+      return;
+    }
+    if (!prevDate) {
+      setStepError(
+        "Vui lòng nhập ngày Kỳ trước đúng định dạng DD/MM/YYYY (VD: 01/01/2026)."
+      );
+      return;
+    }
+
+    const confirmedPeriodName =
+      reportPeriodType === "QUARTERLY"
+        ? `Quý ${reportQuarter}/${curDate.year}`
+        : `Năm ${curDate.year}`;
+
     try {
       setIsConfirming(true);
       setStepError(null);
@@ -343,9 +528,18 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
         await statementService.updateItems(statementId, modified);
       }
 
-      // Call backend confirm endpoint (locks state to DATA_CONFIRMED)
-      const confirmedStatement = await statementService.confirm(statementId);
+      // Call backend confirm endpoint with user-confirmed reporting period (locks state to DATA_CONFIRMED)
+      const confirmedStatement = await statementService.confirm(statementId, {
+        fiscalYear: curDate.year,
+        period: confirmedPeriodName,
+        asOfDate: curDate.iso,
+        currentPeriodLabel: curDate.display,
+        previousPeriodLabel: prevDate.display,
+      });
       queryClient.setQueryData(["statement-meta", statementId], confirmedStatement);
+      void queryClient.invalidateQueries({ queryKey: ["financial-statements"] });
+      void queryClient.invalidateQueries({ queryKey: ["financial-statements-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
 
       // Continue directly to results; calculations and AI run in the background.
       goToStep(4);
@@ -793,6 +987,130 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
                       Chưa chuẩn hóa: <strong>{reviewCount}</strong>
                     </span>
                   )}
+                </div>
+              </div>
+
+              {/* Xác nhận kỳ báo cáo (Báo cáo năm / quý - Kỳ hiện tại & Kỳ trước DD/MM/YYYY) */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+                    <Calendar className="h-3.5 w-3.5 text-[#006c49]" />
+                    <span>Xác nhận kỳ báo cáo</span>
+                    {isStatementConfirmed && (
+                      <span className="text-[10px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                        Đã khóa
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5">
+                      <button
+                        type="button"
+                        disabled={isStatementConfirmed || !statement}
+                        onClick={() => {
+                          setReportPeriodType("ANNUAL");
+                          const yr = parsedCurrentDate?.year ?? statement?.fiscalYear ?? new Date().getFullYear();
+                          setCurrentPeriodDate(`31/12/${yr}`);
+                          setPreviousPeriodDate(`01/01/${yr}`);
+                        }}
+                        className={`px-2.5 py-0.5 text-[11px] font-medium rounded transition-colors ${
+                          reportPeriodType === "ANNUAL"
+                            ? "bg-[#006c49] text-white"
+                            : "text-slate-600 hover:bg-slate-100"
+                        } disabled:opacity-60`}
+                      >
+                        Báo cáo năm
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isStatementConfirmed || !statement}
+                        onClick={() => {
+                          setReportPeriodType("QUARTERLY");
+                          const yr = parsedCurrentDate?.year ?? statement?.fiscalYear ?? new Date().getFullYear();
+                          setCurrentPeriodDate(getQuarterEndDateDisplay(reportQuarter, yr));
+                          setPreviousPeriodDate(`01/01/${yr}`);
+                        }}
+                        className={`px-2.5 py-0.5 text-[11px] font-medium rounded transition-colors ${
+                          reportPeriodType === "QUARTERLY"
+                            ? "bg-[#006c49] text-white"
+                            : "text-slate-600 hover:bg-slate-100"
+                        } disabled:opacity-60`}
+                      >
+                        Báo cáo quý
+                      </button>
+                    </div>
+                    {reportPeriodType === "QUARTERLY" && (
+                      <select
+                        aria-label="Chọn quý báo cáo"
+                        value={reportQuarter}
+                        disabled={isStatementConfirmed || !statement}
+                        onChange={(e) => {
+                          const nextQ = Number.parseInt(e.target.value, 10);
+                          setReportQuarter(nextQ);
+                          const yr = parsedCurrentDate?.year ?? statement?.fiscalYear ?? new Date().getFullYear();
+                          setCurrentPeriodDate(getQuarterEndDateDisplay(nextQ, yr));
+                          setPreviousPeriodDate(`01/01/${yr}`);
+                        }}
+                        className="h-7 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#006c49] disabled:opacity-60"
+                      >
+                        <option value={1}>Quý 1</option>
+                        <option value={2}>Quý 2</option>
+                        <option value={3}>Quý 3</option>
+                        <option value={4}>Quý 4</option>
+                      </select>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-slate-600 whitespace-nowrap w-20">
+                      Kỳ hiện tại:
+                    </span>
+                    <Input
+                      type="text"
+                      aria-label="Ngày kỳ hiện tại"
+                      placeholder="VD: 31/03/2026"
+                      value={currentPeriodDate}
+                      disabled={isStatementConfirmed || !statement}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCurrentPeriodDate(val);
+                        const parsed = parseVietnameseDate(val);
+                        if (parsed) {
+                          setReportQuarter(Math.ceil(parsed.month / 3));
+                        }
+                      }}
+                      onBlur={() => {
+                        const parsed = parseVietnameseDate(currentPeriodDate);
+                        if (parsed) {
+                          setCurrentPeriodDate(parsed.display);
+                        }
+                      }}
+                      className="h-7 text-xs font-mono bg-white flex-1"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-slate-600 whitespace-nowrap w-20">
+                      Kỳ trước:
+                    </span>
+                    <Input
+                      type="text"
+                      aria-label="Ngày kỳ trước"
+                      placeholder="VD: 01/01/2026"
+                      value={previousPeriodDate}
+                      disabled={isStatementConfirmed || !statement}
+                      onChange={(e) => setPreviousPeriodDate(e.target.value)}
+                      onBlur={() => {
+                        const parsed = parseVietnameseDate(previousPeriodDate);
+                        if (parsed) {
+                          setPreviousPeriodDate(parsed.display);
+                        }
+                      }}
+                      className="h-7 text-xs font-mono bg-white flex-1"
+                    />
+                  </div>
                 </div>
               </div>
 

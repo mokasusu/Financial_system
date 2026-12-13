@@ -51,7 +51,14 @@ public interface FinancialStatementService {
 
     List<FinancialStatementItemResponse> resetFinancialStatementItems(Long userId, Long statementId);
 
-    FinancialStatementResponse confirmFinancialData(Long userId, Long statementId);
+    default FinancialStatementResponse confirmFinancialData(Long userId, Long statementId) {
+        return confirmFinancialData(userId, statementId, null);
+    }
+
+    FinancialStatementResponse confirmFinancialData(
+            Long userId,
+            Long statementId,
+            FinancialStatementConfirmRequest request);
 
     FinancialStatementStatusResponse cancelProcessing(Long userId, Long statementId);
 

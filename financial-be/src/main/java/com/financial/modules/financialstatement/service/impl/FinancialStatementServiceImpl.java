@@ -515,13 +515,34 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
 
     @Override
     @Transactional
-    public FinancialStatementResponse confirmFinancialData(Long userId, Long statementId) {
+    public FinancialStatementResponse confirmFinancialData(
+            Long userId,
+            Long statementId,
+            FinancialStatementConfirmRequest request) {
         FinancialStatement statement = getOwnedStatement(userId, statementId);
 
         if (statement.getProcessingStatus() != FinancialStatementStatus.COMPLETED &&
             statement.getProcessingStatus() != FinancialStatementStatus.REVIEWING_DATA) {
             throw new InvalidStatementStatusException("Cannot confirm statement with status: " + statement.getProcessingStatus()
                     + ". Only COMPLETED or REVIEWING_DATA statements can be confirmed.");
+        }
+
+        if (request != null) {
+            if (request.getFiscalYear() != null) {
+                statement.setFiscalYear(request.getFiscalYear());
+            }
+            if (request.getPeriod() != null && !request.getPeriod().isBlank()) {
+                statement.setPeriod(request.getPeriod().trim());
+            }
+            if (request.getAsOfDate() != null) {
+                statement.setAsOfDate(request.getAsOfDate());
+            }
+            if (request.getCurrentPeriodLabel() != null && !request.getCurrentPeriodLabel().isBlank()) {
+                statement.setCurrentPeriodLabel(request.getCurrentPeriodLabel().trim());
+            }
+            if (request.getPreviousPeriodLabel() != null && !request.getPreviousPeriodLabel().isBlank()) {
+                statement.setPreviousPeriodLabel(request.getPreviousPeriodLabel().trim());
+            }
         }
 
         statement.setProcessingStatus(FinancialStatementStatus.DATA_CONFIRMED);
