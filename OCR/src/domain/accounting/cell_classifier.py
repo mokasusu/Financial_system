@@ -19,6 +19,10 @@ from src.domain.accounting.metadata_extractor import TableColumnSchema
 from src.domain.accounting.normalizer import AccountingNumberNormalizer, NumberStatus
 from src.domain.accounting.standards import get_canonical_for_standard
 from src.domain.accounting.table_grid import GridCell, GridRow
+from src.domain.accounting.vas_registry import (
+    AgreementStatus,
+    verify_code_label_agreement,
+)
 from src.domain.models.line_item import AccountingStandard
 
 
@@ -297,76 +301,28 @@ class CellValueClassifier:
     ) -> bool:
         """Kiểm tra mã số ứng viên có mâu thuẫn ngữ nghĩa rõ ràng với tên chỉ tiêu hay không.
 
-        Ví dụ: Trên B02, nhãn là 'Chi phí quản lý doanh nghiệp' (mã thật 26) nhưng OCR bỏ sót
-        mã 26 và đọc ô Thuyết minh '20' -> đối chiếu thấy mã 20 là 'Lợi nhuận gộp' trong khi
-        nhãn khớp chính xác chỉ tiêu khác ('Chi phí quản lý doanh nghiệp') => xung đột!
+        Ủy quyền cho `verify_code_label_agreement` trên Full VAS Registry (bao phủ đầy đủ
+        cả ~70 dòng chi tiết lẫn dòng tổng hợp của TT200/TT99/TT133) để bắt chính xác lỗi
+        thuyết minh trùng mã B02 hoặc dòng chi tiết bị đọc sai mã cướp mã dòng tổng.
         """
         if not item_code or not raw_label:
             return False
 
-        bs_canon, is_canon = get_canonical_for_standard(standard)
-        if context == "balance_sheet":
-            canon_dict = bs_canon
-        elif context == "income_statement":
-            canon_dict = is_canon
-        elif context == "cash_flow":
-            canon_dict = CASH_FLOW_CANONICAL
-        else:
-            canon_dict = {**bs_canon, **is_canon}
-
         cleaned_lbl = AccountingNumberNormalizer.clean_label(raw_label)
         unaccented_lbl = AccountingNumberNormalizer.strip_accents(cleaned_lbl)
-        if len(unaccented_lbl) < 4:
+        if len(unaccented_lbl) < 3:
             return False
 
-        clean_code = item_code.zfill(2)
-        code_keys: List[str] = []
-        for c_key, c_meta in canon_dict.items():
-            valid_codes = {c_meta["code"], c_meta["code"].zfill(2)}
-            for ac in c_meta.get("alt_codes", []):
-                valid_codes.add(ac)
-                valid_codes.add(ac.zfill(2))
-            if item_code in valid_codes or clean_code in valid_codes:
-                code_keys.append(c_key)
-
-        if not code_keys:
-            return False
-
-        # Nếu nhãn trùng khớp hoặc chứa cụm từ đặc trưng của chính mã đó -> không xung đột
-        for c_key in code_keys:
-            c_meta = canon_dict[c_key]
-            std_u = AccountingNumberNormalizer.strip_accents(
-                AccountingNumberNormalizer.clean_label(c_meta["standard_label"])
-            )
-            if unaccented_lbl == std_u or std_u in unaccented_lbl or unaccented_lbl in std_u:
-                return False
-            for syn in c_meta.get("synonyms", []):
-                syn_u = AccountingNumberNormalizer.strip_accents(AccountingNumberNormalizer.clean_label(syn))
-                if syn_u and (syn_u == unaccented_lbl or syn_u in unaccented_lbl):
-                    return False
-
-        # Kiểm tra 1: nhãn dính antipattern của mã ứng viên
-        for c_key in code_keys:
-            c_meta = canon_dict[c_key]
-            antipatterns = c_meta.get("disambiguation_antipatterns", [])
-            if any(anti in unaccented_lbl for anti in antipatterns):
-                return True
-
-        # Kiểm tra 2: nhãn khớp CHÍNH XÁC tên chuẩn hoặc synonym của một chỉ tiêu KHÁC có mã khác hẳn
-        for other_key, other_meta in canon_dict.items():
-            if other_key in code_keys:
-                continue
-            other_std_u = AccountingNumberNormalizer.strip_accents(
-                AccountingNumberNormalizer.clean_label(other_meta["standard_label"])
-            )
-            if unaccented_lbl == other_std_u or (len(other_std_u) >= 8 and other_std_u in unaccented_lbl):
-                return True
-            for syn in other_meta.get("synonyms", []):
-                syn_u = AccountingNumberNormalizer.strip_accents(AccountingNumberNormalizer.clean_label(syn))
-                if len(syn_u) >= 8 and (unaccented_lbl == syn_u or syn_u in unaccented_lbl):
-                    return True
-
-        return False
+        verdict = verify_code_label_agreement(
+            raw_label=raw_label,
+            item_code=item_code,
+            statement=context,
+            standard=standard,
+        )
+        return verdict.status in (
+            AgreementStatus.CONFLICT_RECOVERED,
+            AgreementStatus.CONFLICT_REJECTED,
+        )
 
     @classmethod
     def score_token_for_role(
@@ -732,9 +688,15 @@ class CellValueClassifier:
             )
 
         res = AccountingNumberNormalizer.parse(
-            t, decimal_convention=decimal_convention, unit=profile.unit
+            t,
+            decimal_convention=decimal_convention,
+            unit=profile.unit,
+            strict_amount_context=True,
         )
         if res.is_valid and res.value is not None:
+            repaired_warns = [w for w in res.warnings if "nhiễu OCR" in w]
+            if repaired_warns:
+                return res.value, repaired_warns, True
             return res.value, [], False
         return None, [], False
 

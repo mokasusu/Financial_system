@@ -97,6 +97,7 @@ class AccountingNumberNormalizer:
         unit: str = "VND",
         scale_to_base_vnd: bool = False,
         treat_dash_as_zero: bool = True,
+        strict_amount_context: bool = False,
     ) -> ParsedNumber:
         """Phân tích chuỗi thô thành số học Decimal chính xác tuyệt đối.
 
@@ -160,24 +161,42 @@ class AccountingNumberNormalizer:
 
         # Kiểm tra ký tự mơ hồ OCR (lẫn lộn chữ và số bất thường)
         cleaned = text_to_parse.replace(" ", "")
+        ocr_digit_warnings: List[str] = []
         if re.search(r"\d[a-zA-Z]|[a-zA-Z]\d", cleaned):
-            return ParsedNumber(
-                value=None,
-                is_valid=False,
-                status=NumberStatus.AMBIGUOUS,
-                raw_text=raw_text,
-                unit=detected_unit,
-                warnings=[
-                    f"Ambiguous OCR characters detected in '{raw_text}'. "
-                    "Không thể tự động suy đoán số an toàn nếu thiếu dữ liệu gốc."
-                ],
-            )
+            # Chỉ thử hiệu chỉnh có kiểm soát khi đang ở đúng cột số tiền (strict_amount_context=True)
+            # và chuỗi sau khi thay O/o->0, l/I->1 phải khớp chặt định dạng nhóm 3 chữ số hàng nghìn
+            repaired_ok = False
+            if strict_amount_context:
+                candidate_repaired = (
+                    cleaned.replace("O", "0")
+                    .replace("o", "0")
+                    .replace("l", "1")
+                    .replace("I", "1")
+                )
+                if re.fullmatch(r"\(?-?\d{1,3}(?:[.,]\d{3})+\)?", candidate_repaired):
+                    text_to_parse = candidate_repaired
+                    ocr_digit_warnings.append(
+                        f"Đã hiệu chỉnh ký tự nhiễu OCR trong ô số tiền ('{raw_text}' -> '{candidate_repaired}'); cần đối soát lại"
+                    )
+                    repaired_ok = True
+            if not repaired_ok:
+                return ParsedNumber(
+                    value=None,
+                    is_valid=False,
+                    status=NumberStatus.AMBIGUOUS,
+                    raw_text=raw_text,
+                    unit=detected_unit,
+                    warnings=[
+                        f"Ambiguous OCR characters detected in '{raw_text}'. "
+                        "Không thể tự động suy đoán số an toàn nếu thiếu dữ liệu gốc."
+                    ],
+                )
 
         # Trường hợp 3: Số âm kế toán trong dấu ngoặc đơn hoặc có dấu trừ
         # Chỉ coi là số âm khi có đủ cặp ngoặc tròn (...) hoặc có dấu trừ tường minh (- / −).
         # Không tự ý gán âm với ngoặc đơn lẻ / ngoặc vuông do nhiễu OCR viền bảng.
         is_negative = False
-        extra_warnings: List[str] = []
+        extra_warnings: List[str] = list(ocr_digit_warnings)
         text_to_parse = re.sub(r"[\*#\^]+$", "", text_to_parse).strip()
 
         paren_match = re.match(r"^\s*\(\s*(.*?)\s*\)\s*$", text_to_parse)

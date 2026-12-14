@@ -35,9 +35,18 @@ from src.domain.accounting.metadata_extractor import (
     TableColumnSchema,
 )
 from src.domain.accounting.normalizer import AccountingNumberNormalizer, NumberStatus
+from src.domain.accounting.statement_verifier import (
+    StatementCandidatePool,
+    StatementVerifier,
+)
 from src.domain.accounting.table_grid import (
     SpatialTableGridBuilder,
     TableGridResult,
+)
+from src.domain.accounting.vas_registry import (
+    AgreementStatus,
+    find_best_label_matches,
+    verify_code_label_agreement,
 )
 from src.domain.models.bctc import (
     AccountingStandard,
@@ -67,6 +76,10 @@ _CURRENT_STANDARD: ContextVar[AccountingStandard] = ContextVar(
 
 # Báo cáo lưu chuyển tiền tệ đang được dựng cho lượt parse hiện tại
 _CURRENT_CASH_FLOW: ContextVar[Optional[CashFlowStatement]] = ContextVar("current_cash_flow", default=None)
+
+# Bộ gom ứng viên cấp báo cáo (Lớp 4) và bộ đếm thứ tự dòng (an toàn đa luồng/đa request)
+_CURRENT_POOLS: ContextVar[Optional[Dict[str, StatementCandidatePool]]] = ContextVar("current_candidate_pools", default=None)
+_CURRENT_ROW_COUNTER: ContextVar[int] = ContextVar("current_row_counter", default=0)
 
 # Các chỉ tiêu theo chuẩn kế toán VN (TT200/TT99/TT133) luôn có giá trị không âm.
 # Nếu OCR nhận diện nhầm dấu ngoặc đơn bao quanh khiến giá trị bị âm, parser sẽ chuẩn hóa
@@ -135,6 +148,8 @@ class FinancialStatementParser:
         finally:
             _CURRENT_STANDARD.set(AccountingStandard.UNKNOWN)
             _CURRENT_CASH_FLOW.set(None)
+            _CURRENT_POOLS.set(None)
+            _CURRENT_ROW_COUNTER.set(0)
 
     def _parse_impl(
         self,
@@ -188,6 +203,13 @@ class FinancialStatementParser:
         income_statement = IncomeStatement()
         cash_flow = CashFlowStatement()
         _CURRENT_CASH_FLOW.set(cash_flow)
+        candidate_pools: Dict[str, StatementCandidatePool] = {
+            "balance_sheet": StatementCandidatePool(statement="balance_sheet"),
+            "income_statement": StatementCandidatePool(statement="income_statement"),
+            "cash_flow": StatementCandidatePool(statement="cash_flow"),
+        }
+        _CURRENT_POOLS.set(candidate_pools)
+        _CURRENT_ROW_COUNTER.set(0)
 
         # Bước 1: Trích xuất siêu dữ liệu toàn văn (đơn vị tính, năm tài chính, tên công ty, ngày tháng)
         full_text: str = "\n".join(text for _, text, _, _, _ in pages_to_process)
@@ -287,6 +309,11 @@ class FinancialStatementParser:
                     is_=income_statement,
                     column_schemas=column_schemas,
                 )
+
+        # Lớp 4: Trọng tài cấp báo cáo (kiểm tra thứ tự mã đơn điệu, phân giải trùng nhãn & đẳng thức nội bộ)
+        StatementVerifier.resolve(candidate_pools["balance_sheet"], balance_sheet, standard=standard)
+        StatementVerifier.resolve(candidate_pools["income_statement"], income_statement, standard=standard)
+        StatementVerifier.resolve(candidate_pools["cash_flow"], cash_flow, standard=standard)
 
         # Bước 3: Hoàn thiện thông tin ngày báo cáo và niên độ tài chính
         final_as_of: Optional[str] = balance_sheet.as_of_date or detected_as_of_date
@@ -482,6 +509,24 @@ class FinancialStatementParser:
             return False
         return bool(re.search(r"[A-Za-z]{3,}", clean))
 
+    @staticmethod
+    def _is_non_continuable_heading(text: str) -> bool:
+        """Nhận diện tiêu đề mục cha / dòng không được nối vào `pending_label` của dòng dữ liệu kế tiếp."""
+        clean = text.strip()
+        if not clean:
+            return True
+        u = AccountingNumberNormalizer.strip_accents(clean).upper()
+        # Tiêu đề phân mục lớn kiểu "A. TÀI SẢN NGẮN HẠN", "B - TÀI SẢN DÀI HẠN", "I. TIỀN..." (khi không có số)
+        if re.match(r"^[A-D][\.\-\:\s]+(?:TAI SAN|NGUON VON|NO PHAI TRA|VON CHU SO HUU)", u):
+            return True
+        if re.match(r"^PHAN\s+[IVX0-9]+", u):
+            return True
+        if StatementMetadataExtractor.is_statement_footer_line(clean):
+            return True
+        if re.search(r"BÁO CÁO|BẢNG CÂN ĐỐI|MẪU SỐ|NGÀY \d|ĐƠN VỊ TÍNH|Trang \d", clean, re.I):
+            return True
+        return False
+
     def _parse_spatial_grid(
         self,
         grid_result: TableGridResult,
@@ -508,11 +553,19 @@ class FinancialStatementParser:
             schema=schema,
         )
 
+        row_heights = [max(1.0, r.y1 - r.y0) for r in data_rows if r.y1 > r.y0]
+        med_row_h = sorted(row_heights)[len(row_heights) // 2] if row_heights else 12.0
+
         extracted_count = 0
         pending_label = ""
+        pending_y1: Optional[float] = None
         prev_row_had_data = False
 
         for row in data_rows:
+            row_joined = " ".join(c.text.strip() for c in row.cells if c.text.strip())
+            if extracted_count > 0 and StatementMetadataExtractor.is_statement_footer_line(row_joined):
+                break
+
             resolved = CellValueClassifier.resolve_grid_row(
                 row=row,
                 schema=schema,
@@ -536,19 +589,26 @@ class FinancialStatementParser:
                     lbl_text
                     and not other_non_empty
                     and len(lbl_text) < 120
-                    and not re.search(r"BÁO CÁO|BẢNG CÂN ĐỐI|MẪU SỐ|NGÀY \d|ĐƠN VỊ TÍNH|Trang \d", lbl_text, re.I)
+                    and not self._is_non_continuable_heading(lbl_text)
                 ):
                     if not self._is_likely_bilingual_subtitle(lbl_text, prev_row_had_data):
-                        pending_label = f"{pending_label} {lbl_text}".strip() if pending_label else lbl_text
+                        if pending_label and pending_y1 is not None and (row.y0 - pending_y1) > max(18.0, med_row_h * 1.8):
+                            pending_label = lbl_text
+                        else:
+                            pending_label = f"{pending_label} {lbl_text}".strip() if pending_label else lbl_text
+                        pending_y1 = row.y1
                 else:
                     pending_label = ""
+                    pending_y1 = None
                 prev_row_had_data = False
                 continue
 
             raw_label = resolved.raw_label
             if pending_label:
-                raw_label = f"{pending_label} {raw_label}".strip()
+                if pending_y1 is None or (row.y0 - pending_y1) <= max(18.0, med_row_h * 1.8):
+                    raw_label = f"{pending_label} {raw_label}".strip()
                 pending_label = ""
+                pending_y1 = None
 
             if not raw_label or raw_label.lower() in {"chỉ tiêu", "chi tieu", "tài sản", "nguồn vốn", "mã số"}:
                 prev_row_had_data = False
@@ -640,7 +700,12 @@ class FinancialStatementParser:
 
         pending_label: str = ""
         prev_row_had_data: bool = False
+        seen_data_rows: int = 0
         for line, tokens, expanded_tokens in tokenized_lines:
+            # Dừng bóc tách nếu gặp khối chữ ký cuối báo cáo sau khi đã đọc dữ liệu
+            if seen_data_rows > 0 and StatementMetadataExtractor.is_statement_footer_line(line):
+                break
+
             # Kiểm tra dòng tiêu đề cột bảng trước khi tách token (giữ nguyên cụm như 'Số cuối năm')
             if self._update_column_schema(tokens, context, bs, is_, schemas):
                 pending_label = ""
@@ -675,7 +740,7 @@ class FinancialStatementParser:
                 # Dòng tên chỉ tiêu bị xuống dòng (ví dụ: "Dự phòng giảm giá chứng khoán...")
                 if (
                     len(line) < 120
-                    and not re.search(r"BÁO CÁO|BẢNG CÂN ĐỐI|MẪU SỐ|NGÀY \d|ĐƠN VỊ TÍNH|Trang \d", line, re.I)
+                    and not self._is_non_continuable_heading(line)
                     and not self._is_likely_bilingual_subtitle(line, prev_row_had_data)
                 ):
                     pending_label = line
@@ -707,6 +772,7 @@ class FinancialStatementParser:
                     profile=profile,
                 )
                 prev_row_had_data = True
+                seen_data_rows += 1
 
     def _parse_raw_table(
         self,
@@ -915,8 +981,27 @@ class FinancialStatementParser:
 
                     if cur_val is not None or prev_val is not None:
                         used_structured_schema = True
-                        if schema.label_col is not None and row_cells[schema.label_col].strip():
-                            raw_label = row_cells[schema.label_col].strip()
+                        if schema.label_col is not None:
+                            # Hỗ trợ bảng HTML có tiêu đề Chỉ tiêu/Tài sản vắt ngang colspan="2"
+                            # (cột 0 chứa ký hiệu mục 'A', 'I', 'IV', '1'; cột 1 chứa tên chỉ tiêu thật)
+                            lbl_parts: List[str] = []
+                            base_lbl = row_cells[schema.label_col].strip()
+                            if base_lbl:
+                                lbl_parts.append(base_lbl)
+                            next_col = schema.label_col + 1
+                            if (
+                                next_col < len(row_cells)
+                                and schema.role_of_col(next_col) == "unknown"
+                                and row_cells[next_col].strip()
+                                and not CellValueClassifier.is_explicit_note_reference(row_cells[next_col].strip())
+                                and re.search(r"[A-Za-zÀ-ỹ]{2,}", row_cells[next_col].strip())
+                            ):
+                                lbl_parts.append(row_cells[next_col].strip())
+                            if lbl_parts:
+                                raw_label = " ".join(lbl_parts).strip()
+                            else:
+                                l_idx = self._find_label_index(row_cells, schema, unit, profile=eff_profile)
+                                raw_label = row_cells[l_idx].strip() if l_idx is not None else ""
                         else:
                             l_idx = self._find_label_index(row_cells, schema, unit, profile=eff_profile)
                             raw_label = row_cells[l_idx].strip() if l_idx is not None else ""
@@ -1039,12 +1124,12 @@ class FinancialStatementParser:
             raw_label = re.sub(r"\{[^{}]*\}|\([^()]*\)", "", raw_label).strip()
         raw_label = re.sub(r"\(mang sang trang sau\)|\(mang t trang trưc\)", "", raw_label, flags=re.I).strip()
 
-        # Sửa lỗi chính tả và chuẩn hóa nhãn bằng từ điển kế toán Việt Nam (Lexicon Corrector)
+        # Sửa lỗi chính tả thuần theo nhãn (KHÔNG định kiến theo item_code chưa xác thực)
         original_label = raw_label  # nhãn đúng như trên tài liệu, luôn trả về nguyên văn trong `raw_label`
-        corrected_label, is_corrected = FinancialLexiconCorrector.correct_label(
+        corrected_label, is_corrected = FinancialLexiconCorrector.correct_label_agnostic(
             raw_label=raw_label,
-            item_code=code_for_label_correction(_CURRENT_STANDARD.get(), item_code),
             context=context,
+            standard=_CURRENT_STANDARD.get(),
         )
         display_label = corrected_label if is_corrected else raw_label
 
@@ -1070,7 +1155,24 @@ class FinancialStatementParser:
                 line_item.mapping_status = MappingStatus.NEEDS_REVIEW
             line_item.row_consistency = min(line_item.row_consistency or 1.0, 0.65)
 
-        # Gán chỉ tiêu vào báo cáo tương ứng (ưu tiên giữ chỉ tiêu có độ tin cậy cao hơn)
+        # Gán chỉ tiêu vào bộ gom ứng viên cấp báo cáo (Lớp 4) để trọng tài toàn bảng
+        pools = _CURRENT_POOLS.get()
+        if pools is not None:
+            row_idx = _CURRENT_ROW_COUNTER.get() + 1
+            _CURRENT_ROW_COUNTER.set(row_idx)
+            if context == "cash_flow":
+                pools["cash_flow"].add(line_item, row_order=row_idx)
+            elif line_item.canonical_key in BALANCE_SHEET_CANONICAL:
+                pools["balance_sheet"].add(line_item, row_order=row_idx)
+            elif line_item.canonical_key in INCOME_STATEMENT_CANONICAL:
+                pools["income_statement"].add(line_item, row_order=row_idx)
+            elif context == "income_statement":
+                pools["income_statement"].add(line_item, row_order=row_idx)
+            else:
+                pools["balance_sheet"].add(line_item, row_order=row_idx)
+            return
+
+        # Dự phòng khi caller gọi trực tiếp _finalize_and_store_item ngoài luồng parse()
         cf = _CURRENT_CASH_FLOW.get()
         if context == "cash_flow" and cf is not None:
             existing = cf.items.get(line_item.canonical_key) if line_item.canonical_key else None
@@ -1140,11 +1242,12 @@ class FinancialStatementParser:
         Returns:
             LineItem: Đối tượng chỉ tiêu tài chính đã chuẩn hóa kèm trạng thái và điểm tin cậy.
         """
-        # Sửa lỗi chính tả mờ nhòe bằng từ điển kế toán
-        corr_label, is_corr = FinancialLexiconCorrector.correct_label(
+        # Sửa lỗi chính tả thuần theo nhãn (không định kiến theo item_code chưa xác thực)
+        current_standard = _CURRENT_STANDARD.get()
+        corr_label, is_corr = FinancialLexiconCorrector.correct_label_agnostic(
             raw_label=raw_label,
-            item_code=code_for_label_correction(_CURRENT_STANDARD.get(), item_code),
             context=context,
+            standard=current_standard,
         )
         effective_label = corr_label if is_corr else raw_label
         cleaned_label = AccountingNumberNormalizer.clean_label(effective_label)
@@ -1152,7 +1255,7 @@ class FinancialStatementParser:
         warnings: List[str] = []
 
         # Lựa chọn từ điển chuẩn dựa theo ngữ cảnh báo cáo
-        bs_canon, is_canon = get_canonical_for_standard(_CURRENT_STANDARD.get())
+        bs_canon, is_canon = get_canonical_for_standard(current_standard)
         canon_dict: Dict[str, Dict[str, Any]] = {}
         if context == "balance_sheet":
             canon_dict = bs_canon
@@ -1165,83 +1268,158 @@ class FinancialStatementParser:
         else:
             canon_dict = {**bs_canon, **is_canon}
 
-        # Ưu tiên 1: Khớp chính xác Mã số chỉ tiêu (Exact Item Code Match)
-        if item_code:
-            clean_code = item_code.zfill(2)  # Chuẩn hóa ví dụ "1" -> "01"
-            matching_keys: List[str] = []
-            for c_key, c_meta in canon_dict.items():
-                valid_codes = {c_meta["code"], c_meta["code"].zfill(2)}
-                for ac in c_meta.get("alt_codes", []):
-                    valid_codes.add(ac)
-                    valid_codes.add(ac.zfill(2))
-                if item_code in valid_codes or clean_code in valid_codes:
-                    matching_keys.append(c_key)
+        # Ưu tiên 1: Đối chiếu Đồng thuận 2 chiều Mã số – Nhãn trên Full VAS Registry (Precision-first)
+        if item_code and context != "notes":
+            verdict = verify_code_label_agreement(
+                raw_label=effective_label,
+                item_code=item_code,
+                statement=context,
+                standard=current_standard,
+            )
 
-            clean_candidates: List[str] = []
-            conflict_candidates: List[str] = []
-
-            for c_key in matching_keys:
-                c_meta = canon_dict[c_key]
-                antipatterns = c_meta.get("disambiguation_antipatterns", [])
-                has_antipattern = any(
-                    anti in unaccented_label or anti in cleaned_label for anti in antipatterns
-                )
-                if c_key == "total_assets" and ("khac" in unaccented_label or "khac" in cleaned_label):
-                    has_antipattern = True
-                if c_key == "financial_expenses" and ("doanh thu" in unaccented_label or "doanh thu" in cleaned_label):
-                    has_antipattern = True
-                if c_key == "financial_income" and ("chi phi" in unaccented_label or "chi phi" in cleaned_label):
-                    has_antipattern = True
-
-                if has_antipattern:
-                    if not (c_key == "total_assets" and ("khac" in unaccented_label or "khac" in cleaned_label)):
-                        conflict_candidates.append(c_key)
-                else:
-                    clean_candidates.append(c_key)
-
-            if clean_candidates:
-                c_key = clean_candidates[0]
-                c_meta = canon_dict[c_key]
-                std_lbl = c_meta.get("standard_label", effective_label)
-                return self._apply_sign_guard(LineItem(
+            if verdict.status == AgreementStatus.AGREED and verdict.matched_spec is not None:
+                spec = verdict.matched_spec
+                if spec.canonical_key and spec.canonical_key in canon_dict:
+                    c_meta = canon_dict[spec.canonical_key]
+                    std_lbl = c_meta.get("standard_label", spec.standard_label)
+                    return self._apply_sign_guard(LineItem(
+                        raw_label=raw_label,
+                        normalized_label=std_lbl,
+                        canonical_key=spec.canonical_key,
+                        item_code=item_code,
+                        current_period_value=cur_val,
+                        previous_period_value=prev_val,
+                        unit=unit,
+                        source_page=source_page,
+                        mapping_method=MappingMethod.CODE_EXACT,
+                        mapping_status=MappingStatus.MAPPED,
+                        confidence_score=0.98,
+                        ocr_confidence=ocr_confidence,
+                        mapping_confidence=0.98,
+                        row_consistency=1.0,
+                    ))
+                # Dòng chi tiết hợp lệ ngoài tập canonical cốt lõi (VD: 111, 132, 141, 149, 151, 221, 312, 410, 412, 429)
+                # Trả UNMAPPED ngay để không lọt xuống Ưu tiên 2/3 và cướp mã dòng tổng
+                return LineItem(
                     raw_label=raw_label,
-                    normalized_label=std_lbl,
-                    canonical_key=c_key,
+                    normalized_label=spec.standard_label,
+                    canonical_key=None,
                     item_code=item_code,
                     current_period_value=cur_val,
                     previous_period_value=prev_val,
                     unit=unit,
                     source_page=source_page,
-                    mapping_method=MappingMethod.CODE_EXACT,
-                    mapping_status=MappingStatus.MAPPED,
-                    confidence_score=0.98,
+                    mapping_method=MappingMethod.UNMAPPED,
+                    mapping_status=MappingStatus.UNMAPPED,
+                    confidence_score=0.0,
                     ocr_confidence=ocr_confidence,
-                    mapping_confidence=0.98,
+                    mapping_confidence=0.0,
                     row_consistency=1.0,
-                ))
+                    warnings=["Detail line item outside canonical core indicators"],
+                )
 
-            if conflict_candidates and not clean_candidates:
-                c_key = conflict_candidates[0]
-                c_meta = canon_dict[c_key]
+            if verdict.status == AgreementStatus.CONFLICT_RECOVERED and verdict.matched_spec is not None:
+                recovered = verdict.matched_spec
+                if recovered.canonical_key and recovered.canonical_key in canon_dict:
+                    c_meta = canon_dict[recovered.canonical_key]
+                    return self._apply_sign_guard(LineItem(
+                        raw_label=raw_label,
+                        normalized_label=c_meta.get("standard_label", recovered.standard_label),
+                        canonical_key=recovered.canonical_key,
+                        item_code=None,  # Hủy mã số OCR sai, không gắn mã mâu thuẫn
+                        current_period_value=cur_val,
+                        previous_period_value=prev_val,
+                        unit=unit,
+                        source_page=source_page,
+                        mapping_method=MappingMethod.LABEL_EXACT,
+                        mapping_status=MappingStatus.NEEDS_REVIEW,
+                        confidence_score=0.45,
+                        ocr_confidence=ocr_confidence,
+                        mapping_confidence=0.50,
+                        row_consistency=0.25,
+                        warnings=[verdict.reason],
+                    ))
+                # Nhãn thực chất là dòng chi tiết ngoài canonical -> chặn cướp mã chỉ tiêu tổng!
+                return LineItem(
+                    raw_label=raw_label,
+                    normalized_label=recovered.standard_label,
+                    canonical_key=None,
+                    item_code=item_code,
+                    current_period_value=cur_val,
+                    previous_period_value=prev_val,
+                    unit=unit,
+                    source_page=source_page,
+                    mapping_method=MappingMethod.UNMAPPED,
+                    mapping_status=MappingStatus.UNMAPPED,
+                    confidence_score=0.0,
+                    ocr_confidence=ocr_confidence,
+                    mapping_confidence=0.0,
+                    row_consistency=0.20,
+                    warnings=[verdict.reason],
+                )
+
+            if verdict.status == AgreementStatus.CONFLICT_REJECTED:
+                # Mâu thuẫn nghiêm trọng & không khôi phục chắc chắn được -> từ chối gắn canonical_key!
                 return LineItem(
                     raw_label=raw_label,
                     normalized_label=effective_label,
-                    canonical_key=c_key,
+                    canonical_key=None,
                     item_code=item_code,
                     current_period_value=cur_val,
                     previous_period_value=prev_val,
                     unit=unit,
                     source_page=source_page,
-                    mapping_method=MappingMethod.CODE_EXACT,
+                    mapping_method=MappingMethod.UNMAPPED,
                     mapping_status=MappingStatus.NEEDS_REVIEW,
-                    confidence_score=0.40,
+                    confidence_score=0.35,
                     ocr_confidence=ocr_confidence,
-                    mapping_confidence=0.50,
+                    mapping_confidence=0.0,
                     row_consistency=0.20,
-                    warnings=[
-                        f"Mâu thuẫn dòng: Mã số {item_code} ({c_meta['standard_label']}) xung đột với tên chỉ tiêu '{raw_label}'"
-                    ],
+                    warnings=[verdict.reason],
                 )
+
+        # Bảo vệ khi không có mã số: nếu nhãn khớp chắc chắn với 1 dòng chi tiết ngoài canonical
+        # (như 'Tiền' 111, 'Trả trước người bán' 132, 'Chi phí trả trước' 151, 'Dự phòng giảm giá HTK' 149)
+        # thì không cho trượt xuống khớp từ đồng nghĩa vào chỉ tiêu tổng hợp
+        if not item_code and context != "notes":
+            top_registry = find_best_label_matches(
+                raw_label=effective_label,
+                statement=context,
+                standard=current_standard,
+                top_k=3,
+            )
+            if top_registry:
+                top_spec, top_sc = top_registry[0]
+                if top_spec.canonical_key is None and top_sc >= 0.90:
+                    # Kiểm tra có chỉ tiêu canonical nào cùng tên chuẩn không (như 140/141, 400/410)
+                    top_norm_lbl = AccountingNumberNormalizer.strip_accents(
+                        AccountingNumberNormalizer.clean_label(top_spec.standard_label)
+                    )
+                    shares_canonical_label = any(
+                        sp.canonical_key is not None
+                        and AccountingNumberNormalizer.strip_accents(
+                            AccountingNumberNormalizer.clean_label(sp.standard_label)
+                        ) == top_norm_lbl
+                        for sp, _ in top_registry
+                    )
+                    if not shares_canonical_label:
+                        return LineItem(
+                            raw_label=raw_label,
+                            normalized_label=top_spec.standard_label,
+                            canonical_key=None,
+                            item_code=None,
+                            current_period_value=cur_val,
+                            previous_period_value=prev_val,
+                            unit=unit,
+                            source_page=source_page,
+                            mapping_method=MappingMethod.UNMAPPED,
+                            mapping_status=MappingStatus.UNMAPPED,
+                            confidence_score=0.0,
+                            ocr_confidence=ocr_confidence,
+                            mapping_confidence=0.0,
+                            row_consistency=0.9,
+                            warnings=["Detail line item outside canonical core indicators"],
+                        )
 
         # Ưu tiên 2: Khớp chính xác Tên nhãn chuẩn hóa (Exact Normalized Label Match)
         clean_code = item_code.zfill(2) if item_code else None

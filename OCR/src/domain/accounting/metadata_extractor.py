@@ -155,10 +155,68 @@ class StatementMetadataExtractor:
             re.search(r"\bB\s*09[a-z]?\b", header_text, re.I)
             or "BAN THUYET MINH" in filtered_unaccented
             or "THUYET MINH BAO CAO TAI CHINH" in filtered_unaccented
+            or StatementMetadataExtractor.detect_implicit_notes_page(text)
         ):
             return "notes"
 
         return "unknown"
+
+    @staticmethod
+    def detect_implicit_notes_page(text: str) -> bool:
+        """Nhận diện trang Thuyết minh BCTC (B09) ngay cả khi không lặp tiêu đề 'Mẫu B 09'.
+
+        Phát hiện qua các tiêu đề mục chuẩn của B09-DN (Đặc điểm hoạt động, Kỳ kế toán,
+        Chuẩn mực và Chế độ kế toán, Chính sách kế toán chủ yếu, Thông tin bổ sung...)
+        khi trang không phải trang tiêu đề bảng B01/B02/B03.
+        """
+        if not text or not text.strip():
+            return False
+        unaccented = AccountingNumberNormalizer.strip_accents(text).upper()
+        # Nếu có cấu trúc tiêu đề bảng BCTC chính (Chỉ tiêu + Mã số) ở đầu trang -> không phải trang thuyết minh thuần
+        head_u = "\n".join(unaccented.splitlines()[:15])
+        if ("CHI TIEU" in head_u or "TAI SAN" in head_u) and "MA SO" in head_u:
+            return False
+
+        notes_section_markers = (
+            "DAC DIEM HOAT DONG CUA DOANH NGHIEP",
+            "KY KE TOAN, DON VI TIEN TE",
+            "CHUAN MUC VA CHE DO KE TOAN AP DUNG",
+            "CAC CHINH SACH KE TOAN CHU YEU",
+            "CHINH SACH KE TOAN AP DUNG",
+            "THONG TIN BO SUNG CHO CAC KHOAN MUC TRINH BAY TRONG",
+            "NOTES TO THE FINANCIAL STATEMENTS",
+            "SIGNIFICANT ACCOUNTING POLICIES",
+        )
+        if any(marker in unaccented for marker in notes_section_markers):
+            return True
+
+        return False
+
+    @staticmethod
+    def is_statement_footer_line(line: str) -> bool:
+        """Nhận diện dòng bắt đầu khối chữ ký / kết thúc bảng BCTC để ngừng bóc tách phần chân trang."""
+        if not line or not line.strip():
+            return False
+        u_line = AccountingNumberNormalizer.strip_accents(line).lower()
+        # Không chặn nếu dòng vẫn chứa số tiền lớn có phân cách nghìn
+        if re.search(r"\d{1,3}(?:[.,]\d{3}){2,}", line):
+            return False
+        footer_markers = (
+            "nguoi lap bieu",
+            "nguoi lap bao cao",
+            "ke toan truong",
+            "tong giam doc",
+            "chu tich hoi dong quan tri",
+            "prepared by",
+            "chief accountant",
+            "general director",
+        )
+        # Chỉ kích hoạt khi dòng ngắn (không phải mô tả dài) và chứa rõ dấu hiệu chữ ký
+        if len(u_line) <= 120 and any(m in u_line for m in footer_markers):
+            return True
+        if re.match(r"^(?:lap,?\s*)?ngay\s+\d{1,2}\s+thang\s+\d{1,2}\s+nam\s+(?:19|20)\d{2}\s*$", u_line):
+            return True
+        return False
 
     @staticmethod
     def detect_unit(text: str) -> str:

@@ -42,8 +42,8 @@ class ImagePreprocessor:
         denoise_strength: int = 10,
         binarize_block_size: int = 31,
         binarize_c: int = 10,
-        max_skew_angle: float = 45.0,
-        min_skew_angle: float = 0.5,
+        max_skew_angle: float = 10.0,
+        min_skew_angle: float = 0.4,
         return_bgr: bool = True,
     ) -> None:
         """Khởi tạo bộ tiền xử lý hình ảnh tài liệu.
@@ -124,29 +124,80 @@ class ImagePreprocessor:
             return cv2.GaussianBlur(gray, (3, 3), 0)
 
     def detect_skew_angle(self, gray: np.ndarray) -> float:
-        """Tính toán góc nghiêng của tài liệu quét theo độ (degrees) bằng hình chữ nhật bao quanh tối thiểu.
+        """Tính toán góc nghiêng của tài liệu quét theo độ (degrees) từ các hàng chữ/đường kẻ ngang.
+
+        Sử dụng phép giãn ngang + HoughLinesP và lọc các đoạn gần ngang trong [-10°, +10°]
+        theo trung vị có trọng số chiều dài, giúp tránh bị con dấu tròn hoặc viền dọc kéo lệch góc.
 
         Args:
             gray (np.ndarray): Ảnh xám đầu vào.
 
         Returns:
-            float: Góc nghiêng tính bằng độ (ví dụ: -2.5, 1.2, hoặc 0.0 nếu thẳng).
+            float: Góc nghiêng tính bằng độ (ví dụ: -2.5, 1.2, hoặc 0.0 nếu thẳng/không đủ đồng thuận).
         """
         try:
-            # Nhị phân hóa Otsu và đảo ngược màu để chữ mang giá trị pixel 255 (trắng)
-            thresh = cv2.bitwise_not(cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1])
-            coords = np.column_stack(np.where(thresh > 0))
-            if len(coords) < 100:
+            if gray is None or gray.size == 0 or gray.shape[0] < 20 or gray.shape[1] < 20:
                 return 0.0
 
-            # Tính hình chữ nhật bao quanh nhỏ nhất của tập tọa độ điểm chữ
-            angle = cv2.minAreaRect(coords)[-1]
-            if angle < -45:
-                angle = -(90 + angle)
-            else:
-                angle = -angle
+            h, w = gray.shape[:2]
+            # Nhị phân hóa Otsu đảo ngược để chữ/đường kẻ mang giá trị 255
+            _, inv = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+            if int(np.count_nonzero(inv)) < 100:
+                return 0.0
 
-            return float(angle)
+            # Nối các ký tự trên cùng một dòng chữ thành dải ngang liên tục
+            kernel_w = max(9, min(31, w // 40))
+            horiz_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kernel_w, 1))
+            connected = cv2.morphologyEx(inv, cv2.MORPH_CLOSE, horiz_kernel)
+            edges = cv2.Canny(connected, 50, 150, apertureSize=3)
+
+            min_line_len = max(30, int(w * 0.08))
+            lines = cv2.HoughLinesP(
+                edges,
+                rho=1,
+                theta=np.pi / 720.0,  # độ phân giải 0.25 độ
+                threshold=max(30, min_line_len // 2),
+                minLineLength=min_line_len,
+                maxLineGap=max(10, kernel_w),
+            )
+            if lines is None or len(lines) < 3:
+                return 0.0
+
+            angles: list[float] = []
+            weights: list[float] = []
+            for seg in lines:
+                x1, y1, x2, y2 = [float(v) for v in seg[0]]
+                dx = x2 - x1
+                dy = y2 - y1
+                if abs(dx) < 1.0:
+                    continue
+                deg = float(np.degrees(np.arctan2(dy, dx)))
+                if abs(deg) <= self.max_skew_angle:
+                    length = float(np.hypot(dx, dy))
+                    angles.append(deg)
+                    weights.append(length)
+
+            if len(angles) < 3:
+                return 0.0
+
+            arr_angles = np.array(angles, dtype=np.float64)
+            arr_weights = np.array(weights, dtype=np.float64)
+
+            # Kiểm tra đồng thuận góc (IQR <= 2.5 độ) để tránh xoay nhầm khi có nhiễu mạnh
+            q25, q75 = np.percentile(arr_angles, [25, 75])
+            if (q75 - q25) > 2.5:
+                return 0.0
+
+            # Trung vị có trọng số theo chiều dài đoạn thẳng
+            order = np.argsort(arr_angles)
+            sorted_a = arr_angles[order]
+            sorted_w = arr_weights[order]
+            cum_w = np.cumsum(sorted_w)
+            med_idx = int(np.searchsorted(cum_w, cum_w[-1] * 0.5))
+            med_angle = float(sorted_a[min(med_idx, len(sorted_a) - 1)])
+
+            # Góc xoay ngược chiều để đưa dòng nghiêng về phương ngang
+            return round(-med_angle, 3)
         except Exception as e:
             logger.debug(f"Skew detection encountered error: {e}")
             return 0.0

@@ -113,13 +113,20 @@ _SHARED_PADDLE_ENGINE: Optional["PaddleOCREngine"] = None
 _SHARED_ENGINES_LOCK = threading.Lock()
 
 
+def _default_det_limit_side_len() -> int:
+    try:
+        return max(640, int(os.getenv("OCR_DET_LIMIT_SIDE_LEN", "1280")))
+    except ValueError:
+        return 1280
+
+
 def get_shared_paddle_engine(
     use_gpu: bool = True,
     lang: str = "vi",
     use_angle_cls: bool = True,
     enable_layout: bool = False,
     use_table_recognition: bool = False,
-    text_det_limit_side_len: int = 960,
+    text_det_limit_side_len: Optional[int] = None,
     **kwargs: Any,
 ) -> "PaddleOCREngine":
     """Lấy hoặc tạo một phiên bản singleton PaddleOCREngine duy nhất tương ứng với cấu hình.
@@ -139,7 +146,8 @@ def get_shared_paddle_engine(
         PaddleOCREngine: Đối tượng động cơ PaddleOCR dùng chung.
     """
     global _SHARED_ENGINES, _SHARED_PADDLE_ENGINE
-    key = (lang, use_gpu, use_angle_cls, enable_layout, use_table_recognition, text_det_limit_side_len)
+    eff_det_limit = text_det_limit_side_len if text_det_limit_side_len is not None else _default_det_limit_side_len()
+    key = (lang, use_gpu, use_angle_cls, enable_layout, use_table_recognition, eff_det_limit)
     if key not in _SHARED_ENGINES:
         with _SHARED_ENGINES_LOCK:
             if key not in _SHARED_ENGINES:
@@ -149,7 +157,7 @@ def get_shared_paddle_engine(
                     use_angle_cls=use_angle_cls,
                     enable_layout=enable_layout,
                     use_table_recognition=use_table_recognition,
-                    text_det_limit_side_len=text_det_limit_side_len,
+                    text_det_limit_side_len=eff_det_limit,
                     **kwargs,
                 )
                 _SHARED_ENGINES[key] = engine
@@ -187,7 +195,7 @@ class PaddleOCREngine:
         use_angle_cls: bool = True,
         enable_layout: bool = True,
         use_table_recognition: bool = False,
-        text_det_limit_side_len: int = 960,
+        text_det_limit_side_len: Optional[int] = None,
         ocr_engine: Optional[Any] = None,
         structure_engine: Optional[Any] = None,
     ) -> None:
@@ -208,7 +216,9 @@ class PaddleOCREngine:
         self.use_angle_cls: bool = use_angle_cls
         self.enable_layout: bool = enable_layout
         self.use_table_recognition: bool = use_table_recognition
-        self.text_det_limit_side_len: int = text_det_limit_side_len
+        self.text_det_limit_side_len: int = (
+            text_det_limit_side_len if text_det_limit_side_len is not None else _default_det_limit_side_len()
+        )
         self._ocr_engine: Optional[Any] = ocr_engine
         self._structure_engine: Optional[Any] = structure_engine
         self._cuda_available: Optional[bool] = None
@@ -581,7 +591,7 @@ class PaddleOCREngine:
             h = max(1.0, ymax - ymin)
 
             best_line_idx = -1
-            best_overlap_ratio = 0.0
+            best_score = -1.0
 
             for l_idx, line in enumerate(lines):
                 # Tính toán khoảng bao phủ dọc của dòng hiện tại
@@ -594,18 +604,39 @@ class PaddleOCREngine:
                 if h > 2.2 * med_line_h or med_line_h > 2.2 * h:
                     continue
 
+                # So sánh theo token gần nhất theo trục X (rolling local baseline) chống trượt dòng khi scan nghiêng
+                xmin_cur, xmax_cur = box[1], box[3]
+                ref_item = min(
+                    line,
+                    key=lambda b: min(
+                        abs(xmin_cur - b[0][3]),
+                        abs(b[0][1] - xmax_cur),
+                        abs(((xmin_cur + xmax_cur) - (b[0][1] + b[0][3])) / 2.0),
+                    ),
+                )
+                ref_ymin, _, ref_ymax, _ = ref_item[0]
+                ref_h = max(1.0, ref_ymax - ref_ymin)
+                ref_yc = (ref_ymin + ref_ymax) / 2.0
+                v_ov_ref = max(0.0, min(ymax, ref_ymax) - max(ymin, ref_ymin))
+                ov_ratio_ref = v_ov_ref / min(h, ref_h)
+
                 min_l = min(line_ymins)
                 max_l = max(line_ymaxs)
                 line_y_center = (sum(line_ymins) + sum(line_ymaxs)) / (2.0 * len(line))
 
-                # Tính toán phần giao cắt dọc
+                # Tính toán phần giao cắt dọc toàn dòng
                 v_overlap = max(0.0, min(ymax, max_l) - max(ymin, min_l))
                 overlap_ratio = v_overlap / min(h, med_line_h)
 
-                # Phải chồng lấn ít nhất 45% chiều cao và độ lệch tâm không vượt quá 60% chiều cao
-                if overlap_ratio >= 0.45 and abs(y_center - line_y_center) <= min(h, med_line_h) * 0.60:
-                    if overlap_ratio > best_overlap_ratio:
-                        best_overlap_ratio = overlap_ratio
+                matches_local = ov_ratio_ref >= 0.45 and abs(y_center - ref_yc) <= min(h, ref_h) * 0.58
+                matches_global = overlap_ratio >= 0.45 and abs(y_center - line_y_center) <= min(h, med_line_h) * 0.60
+
+                if matches_local or matches_global:
+                    eff_ov = ov_ratio_ref if matches_local else overlap_ratio * 0.9
+                    center_dist = abs(y_center - (ref_yc if matches_local else line_y_center)) / max(1.0, min(h, med_line_h))
+                    sc = eff_ov - 0.25 * center_dist
+                    if sc > best_score:
+                        best_score = sc
                         best_line_idx = l_idx
 
             if best_line_idx >= 0:

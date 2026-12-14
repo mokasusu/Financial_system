@@ -10,6 +10,11 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.domain.accounting.normalizer import AccountingNumberNormalizer
+from src.domain.accounting.vas_registry import (
+    find_best_label_matches,
+    label_compatibility_score,
+)
+from src.domain.models.line_item import AccountingStandard
 
 logger = logging.getLogger(__name__)
 
@@ -196,11 +201,24 @@ class FinancialLexiconCorrector:
         if not unaccented_raw or len(unaccented_raw) < 3:
             return raw_label, False
 
-        # Giai đoạn 1: Định hướng tra cứu theo item_code nếu có
+        # Giai đoạn 1: Định hướng tra cứu theo item_code nếu có (nhưng KHÔNG ép sửa nếu nhãn khớp mạnh với chỉ tiêu khác)
         if item_code:
             code_key = str(item_code).strip()
             code_norm = code_key.lstrip("0") or "0"
             candidates = cls._CODE_MAP.get(code_norm, []) or cls._CODE_MAP.get(code_key, [])
+            # Tìm ứng viên khớp nhãn tốt nhất toàn cục để tránh ép sửa nhãn đúng sang mã sai
+            best_global_ratio = 0.0
+            best_global_label = ""
+            for entry in cls.STANDARD_LEXICON:
+                if context in ("balance_sheet", "income_statement") and entry["context"] != context:
+                    continue
+                if any(anti in unaccented_raw for anti in entry.get("antipatterns", [])):
+                    continue
+                r = difflib.SequenceMatcher(None, unaccented_raw, entry["_unaccented_label"]).ratio()
+                if r > best_global_ratio:
+                    best_global_ratio = r
+                    best_global_label = entry["_unaccented_label"]
+
             for cand in candidates:
                 if context in ("balance_sheet", "income_statement") and cand["context"] != context:
                     continue
@@ -212,6 +230,16 @@ class FinancialLexiconCorrector:
                     continue
 
                 cand_unaccented = cand["_unaccented_label"]
+                ratio = difflib.SequenceMatcher(None, unaccented_raw, cand_unaccented).ratio()
+                # Nếu nhãn thực sự khớp rất sát với một chỉ tiêu KHÁC có tên khác hẳn -> không ép sửa theo mã!
+                if (
+                    best_global_label
+                    and best_global_label != cand_unaccented
+                    and best_global_ratio >= 0.85
+                    and (best_global_ratio - ratio) >= 0.15
+                ):
+                    continue
+
                 if (
                     unaccented_raw == cand_unaccented
                     or unaccented_raw in cand_unaccented
@@ -219,7 +247,6 @@ class FinancialLexiconCorrector:
                 ):
                     return cand["standard_label"], True
 
-                ratio = difflib.SequenceMatcher(None, unaccented_raw, cand_unaccented).ratio()
                 if ratio >= cls.CODE_THRESHOLD:
                     return cand["standard_label"], True
 
@@ -248,6 +275,62 @@ class FinancialLexiconCorrector:
 
         if best_cand is not None and best_ratio >= cls.GLOBAL_THRESHOLD:
             return best_cand["standard_label"], True
+
+        return raw_label, False
+
+    @classmethod
+    def correct_label_agnostic(
+        cls,
+        raw_label: str,
+        context: str = "unknown",
+        standard: AccountingStandard = AccountingStandard.UNKNOWN,
+        threshold: float = 0.78,
+    ) -> Tuple[str, bool]:
+        """Hiệu đính chính tả thuần theo nhãn (KHÔNG định kiến theo item_code) trên Full VAS Registry.
+
+        Chỉ sửa lỗi mất dấu/mất chữ cái OCR khi độ tương đồng đạt ngưỡng cao (>= 0.78)
+        và không có hai chỉ tiêu khác tên cạnh tranh sát nhau, tuyệt đối không đổi bản chất
+        dòng chi tiết thành dòng tổng hợp.
+        """
+        if context == "cash_flow":
+            return raw_label, False
+        cleaned_raw = AccountingNumberNormalizer.clean_label(raw_label)
+        unaccented_raw = AccountingNumberNormalizer.strip_accents(cleaned_raw)
+        if not unaccented_raw or len(unaccented_raw) < 4:
+            return raw_label, False
+
+        matches = find_best_label_matches(
+            raw_label=raw_label,
+            statement=context,
+            standard=standard,
+            top_k=4,
+        )
+        if not matches:
+            return raw_label, False
+
+        top_spec, top_score = matches[0]
+        if top_score < threshold:
+            return raw_label, False
+
+        top_std_unacc = AccountingNumberNormalizer.strip_accents(
+            AccountingNumberNormalizer.clean_label(top_spec.standard_label)
+        )
+        # Nếu nhãn đã khớp sẵn tên chuẩn (có thể viết hoa/thường) -> trả tên chuẩn
+        if unaccented_raw == top_std_unacc:
+            return top_spec.standard_label, True
+
+        # Kiểm tra độ mơ hồ: nếu có ứng viên khác tên bám sát (< 0.04 điểm) thì không tự ý sửa
+        for other_spec, other_score in matches[1:]:
+            other_unacc = AccountingNumberNormalizer.strip_accents(
+                AccountingNumberNormalizer.clean_label(other_spec.standard_label)
+            )
+            if other_unacc != top_std_unacc and (top_score - other_score) < 0.04:
+                return raw_label, False
+
+        # Yêu cầu SequenceMatcher thực tế đủ gần với tên chuẩn hoặc alias của top_spec
+        direct_compat = label_compatibility_score(raw_label, top_spec)
+        if direct_compat >= threshold:
+            return top_spec.standard_label, True
 
         return raw_label, False
 

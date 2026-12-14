@@ -10,8 +10,10 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.domain.accounting.canonical import CASH_FLOW_CANONICAL
+from src.domain.accounting.standards import get_canonical_for_standard
 from src.domain.models.bctc import FinancialReport
-from src.domain.models.line_item import LineItem
+from src.domain.models.line_item import AccountingStandard, LineItem
 
 
 class StandardIndicatorKey(str, Enum):
@@ -305,6 +307,46 @@ def _build_indicator_entry(
     }
 
 
+def _find_rejected_conflict_warnings(
+    stmt: Any,
+    statement_name: str,
+    canonical_key: Optional[str],
+    standard: AccountingStandard,
+) -> List[str]:
+    """Kiểm tra xem có dòng nào mang đúng mã của chỉ tiêu này bị từ chối do mâu thuẫn Mã–Nhãn không."""
+    if not stmt or not canonical_key or not getattr(stmt, "unmapped_items", None):
+        return []
+
+    bs_canon, is_canon = get_canonical_for_standard(standard)
+    if statement_name == "balance_sheet":
+        meta = bs_canon.get(canonical_key)
+    elif statement_name == "income_statement":
+        meta = is_canon.get(canonical_key)
+    elif statement_name == "cash_flow":
+        meta = CASH_FLOW_CANONICAL.get(canonical_key)
+    else:
+        meta = None
+
+    if not meta:
+        return []
+
+    expected_codes = {meta["code"], meta["code"].zfill(2)}
+    for ac in meta.get("alt_codes", []):
+        expected_codes.add(ac)
+        expected_codes.add(ac.zfill(2))
+
+    conflict_warns: List[str] = []
+    for u_item in stmt.unmapped_items:
+        u_code = (u_item.item_code or "").strip()
+        if not u_code or (u_code not in expected_codes and u_code.zfill(2) not in expected_codes):
+            continue
+        if any("xung đột" in w.lower() or "mâu thuẫn" in w.lower() for w in (u_item.warnings or [])):
+            conflict_warns.append(
+                f"Đã từ chối dòng mang mã {u_code} ('{u_item.raw_label}') do mâu thuẫn mã số và tên chỉ tiêu; cần đối soát thủ công."
+            )
+    return conflict_warns
+
+
 def extract_standard_indicators(
     report: Optional[FinancialReport],
     page_urls: Optional[Dict[int, str]] = None,
@@ -324,6 +366,7 @@ def extract_standard_indicators(
     bs = report.balance_sheet
     is_ = report.income_statement
     cf = report.cash_flow_statement
+    standard = getattr(report, "accounting_standard", AccountingStandard.UNKNOWN) or AccountingStandard.UNKNOWN
 
     statement_map = {
         "balance_sheet": bs,
@@ -345,7 +388,18 @@ def extract_standard_indicators(
             entry = _build_indicator_entry(spec, item, default_unit=default_unit, extra_warnings=warn, force_status=force_status)
         else:
             item = stmt.items.get(ckey) if (stmt and ckey) else None
-            entry = _build_indicator_entry(spec, item, default_unit=default_unit)
+            if item is None:
+                conflict_warns = _find_rejected_conflict_warnings(stmt, spec["statement"], ckey, standard)
+                force_status = "NEEDS_REVIEW" if conflict_warns else None
+                entry = _build_indicator_entry(
+                    spec,
+                    None,
+                    default_unit=default_unit,
+                    extra_warnings=conflict_warns,
+                    force_status=force_status,
+                )
+            else:
+                entry = _build_indicator_entry(spec, item, default_unit=default_unit)
 
         # Gắn thêm evidence_image_url nếu có
         page = entry.get("source_page")

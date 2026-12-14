@@ -236,7 +236,11 @@ class SpatialTableGridBuilder:
 
     @staticmethod
     def _cluster_tokens_into_lines(tokens: List[PositionedToken]) -> List[List[PositionedToken]]:
-        """Gom các PositionedToken cùng dòng dựa trên độ chồng lấn dọc (>= 45%)."""
+        """Gom các PositionedToken cùng dòng dựa trên độ chồng lấn dọc (>= 45%) theo đường cơ sở cục bộ.
+
+        Ưu tiên so sánh tọa độ Y với token gần nhất theo trục X trên dòng ứng viên để hạn chế
+        trượt dòng ở cột số tiền bên phải khi trang scan hơi nghiêng nhẹ.
+        """
         valid = [t for t in tokens if t.text and t.text.strip()]
         if not valid:
             return []
@@ -249,22 +253,37 @@ class SpatialTableGridBuilder:
             h = max(1.0, tok.y1 - tok.y0)
 
             best_idx = -1
-            best_overlap = 0.0
+            best_score = -1.0
             for l_idx, line in enumerate(lines):
                 line_heights = [max(1.0, b.y1 - b.y0) for b in line]
                 med_h = float(np.median(line_heights))
                 if h > 2.4 * med_h or med_h > 2.4 * h:
                     continue
 
+                # Chọn token gần nhất theo phương ngang làm đường cơ sở cục bộ (rolling baseline)
+                ref_tok = min(line, key=lambda b: min(abs(tok.x0 - b.x1), abs(b.x0 - tok.x1), abs(((tok.x0 + tok.x1) - (b.x0 + b.x1)) / 2.0)))
+                ref_h = max(1.0, ref_tok.y1 - ref_tok.y0)
+                ref_yc = (ref_tok.y0 + ref_tok.y1) / 2.0
+
+                v_ov_ref = max(0.0, min(tok.y1, ref_tok.y1) - max(tok.y0, ref_tok.y0))
+                ov_ratio_ref = v_ov_ref / min(h, ref_h)
+
                 min_l = min(b.y0 for b in line)
                 max_l = max(b.y1 for b in line)
                 line_yc = sum((b.y0 + b.y1) / 2.0 for b in line) / len(line)
+                v_ov_line = max(0.0, min(tok.y1, max_l) - max(tok.y0, min_l))
+                ov_ratio_line = v_ov_line / min(h, med_h)
 
-                v_ov = max(0.0, min(tok.y1, max_l) - max(tok.y0, min_l))
-                ov_ratio = v_ov / min(h, med_h)
-                if ov_ratio >= 0.45 and abs(y_center - line_yc) <= min(h, med_h) * 0.60:
-                    if ov_ratio > best_overlap:
-                        best_overlap = ov_ratio
+                matches_local = ov_ratio_ref >= 0.45 and abs(y_center - ref_yc) <= min(h, ref_h) * 0.58
+                matches_global = ov_ratio_line >= 0.45 and abs(y_center - line_yc) <= min(h, med_h) * 0.60
+
+                if matches_local or matches_global:
+                    # Ưu tiên dòng có chồng lấn cục bộ cao hơn và lệch tâm nhỏ hơn
+                    eff_ov = ov_ratio_ref if matches_local else ov_ratio_line * 0.9
+                    center_dist = abs(y_center - (ref_yc if matches_local else line_yc)) / max(1.0, min(h, med_h))
+                    score = eff_ov - 0.25 * center_dist
+                    if score > best_score:
+                        best_score = score
                         best_idx = l_idx
 
             if best_idx >= 0:

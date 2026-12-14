@@ -97,7 +97,7 @@ class PDFExtractor:
             self.paddle_engine = get_shared_paddle_engine(lang=default_lang)
 
         self.min_native_text_chars: int = max(0, min_native_text_chars)
-        raw_dpi = ocr_dpi if ocr_dpi is not None else int(os.getenv("OCR_DPI", "140"))
+        raw_dpi = ocr_dpi if ocr_dpi is not None else int(os.getenv("OCR_DPI", "200"))
         self.ocr_dpi: int = max(72, raw_dpi)
         self.default_lang: str = default_lang
         self.extract_tables: bool = extract_tables
