@@ -95,7 +95,7 @@ function StatementTableBlock({
               {proportionHeader && (
                 <td className="border border-slate-300 px-2 py-1 text-right font-mono text-slate-700">
                   {row.structureProportionPercent !== null &&
-                  row.structureProportionPercent !== undefined
+                    row.structureProportionPercent !== undefined
                     ? `${Number(row.structureProportionPercent).toFixed(1)}%`
                     : "—"}
                 </td>
@@ -103,9 +103,9 @@ function StatementTableBlock({
               <td className="border border-slate-300 px-2 py-1 text-slate-700">
                 {renderCommentary
                   ? renderCommentary(
-                      `financial-line:${title}:${row.code}:${idx}`,
-                      row.fluctuationText || "Chưa có dữ liệu"
-                    )
+                    `financial-line:${title}:${row.code}:${idx}`,
+                    row.fluctuationText || "Chưa có dữ liệu"
+                  )
                   : row.fluctuationText || "Chưa có dữ liệu"}
               </td>
             </tr>
@@ -212,11 +212,10 @@ function ProposalPdfContent({ params }: ProposalPdfPageProps) {
     if (typeof window !== "undefined") {
       const prevTitle = document.title;
       if (report) {
-        document.title = `To_Trinh_Tin_Dung_${report.applicationCode}_${
-          report.generalCompanyInfo.taxCode !== "Chưa có dữ liệu"
+        document.title = `To_Trinh_Tin_Dung_${report.applicationCode}_${report.generalCompanyInfo.taxCode !== "Chưa có dữ liệu"
             ? report.generalCompanyInfo.taxCode
             : "DN"
-        }`;
+          }`;
       }
       window.print();
       setTimeout(() => {
@@ -543,7 +542,7 @@ function ProposalPdfContent({ params }: ProposalPdfPageProps) {
           {s3.capitalAndAssetChart?.totalAssets && (
             <div className="p-3.5 border border-slate-300 rounded bg-slate-50/50 space-y-2.5 break-inside-avoid">
               <div className="text-[11px] font-bold uppercase text-slate-800">
-                 Minh họa Cơ cấu Tài sản &amp; Nguồn vốn kỳ phân tích
+                Minh họa Cơ cấu Tài sản &amp; Nguồn vốn kỳ phân tích
               </div>
               <div className="space-y-2">
                 <div>
@@ -659,8 +658,8 @@ function ProposalPdfContent({ params }: ProposalPdfPageProps) {
                     r.bandStatus === "SAFE"
                       ? "#006c49"
                       : r.bandStatus === "WARNING"
-                      ? "#d97706"
-                      : "#dc2626";
+                        ? "#d97706"
+                        : "#dc2626";
 
                   return (
                     <div key={r.ratioCode} className="space-y-0.5">
@@ -713,10 +712,10 @@ function ProposalPdfContent({ params }: ProposalPdfPageProps) {
                       r.bandStatus === "SAFE"
                         ? "bg-emerald-100 text-emerald-900 font-bold"
                         : r.bandStatus === "WARNING"
-                        ? "bg-amber-100 text-amber-900 font-bold"
-                        : r.bandStatus === "DANGER"
-                        ? "bg-rose-100 text-rose-900 font-bold"
-                        : "bg-slate-100 text-slate-600";
+                          ? "bg-amber-100 text-amber-900 font-bold"
+                          : r.bandStatus === "DANGER"
+                            ? "bg-rose-100 text-rose-900 font-bold"
+                            : "bg-slate-100 text-slate-600";
 
                     return (
                       <tr key={r.ratioCode}>
@@ -781,7 +780,7 @@ function ProposalPdfContent({ params }: ProposalPdfPageProps) {
                 </td>
                 <td className="border border-slate-300 px-3 py-1.5 font-mono font-semibold">
                   {s5.requestedLoanToEquityPercent !== null &&
-                  s5.requestedLoanToEquityPercent !== undefined
+                    s5.requestedLoanToEquityPercent !== undefined
                     ? `${s5.requestedLoanToEquityPercent}%`
                     : "Chưa có dữ liệu"}
                 </td>
@@ -842,13 +841,12 @@ function ProposalPdfContent({ params }: ProposalPdfPageProps) {
                   </td>
                   <td className="border border-slate-300 px-2 py-1.5 font-medium">{ri.title}</td>
                   <td
-                    className={`border border-slate-300 px-2 py-1.5 text-center font-bold text-[10px] ${
-                      ri.severityCode === "HIGH" || ri.severityCode === "CRITICAL"
+                    className={`border border-slate-300 px-2 py-1.5 text-center font-bold text-[10px] ${ri.severityCode === "HIGH" || ri.severityCode === "CRITICAL"
                         ? "bg-rose-100 text-rose-900"
                         : ri.severityCode === "MEDIUM"
-                        ? "bg-amber-100 text-amber-900"
-                        : "bg-emerald-100 text-emerald-900"
-                    }`}
+                          ? "bg-amber-100 text-amber-900"
+                          : "bg-emerald-100 text-emerald-900"
+                      }`}
                   >
                     {ri.severityLabel}
                   </td>
@@ -952,13 +950,6 @@ function ProposalPdfContent({ params }: ProposalPdfPageProps) {
               </div>
               <div className="pl-2 pt-0.5 text-slate-800">
                 {renderEditableText("proposal.analystCommentary", s8.analystCommentary, 4)}
-              </div>
-            </div>
-
-            <div className="p-2.5 bg-amber-50 border border-amber-300 rounded text-[11px] text-amber-950 flex items-start gap-2">
-              <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
-              <div>
-                <strong>Lưu ý thẩm quyền quyết định:</strong> {s8.decisionSupportDisclaimer}
               </div>
             </div>
           </div>

@@ -51,9 +51,9 @@ Financial_system/
 - JDK 17
 - Node.js 20.9 trở lên và npm
 - MySQL 8 trở lên
-- Python 3.10–3.13 cho dịch vụ OCR
+- Python 3.10–3.13 cho dịch vụ OCR (khuyến nghị GPU NVIDIA hỗ trợ CUDA trên Windows; tự fallback CPU nếu không có GPU)
 
-OCR dùng PaddleOCR; trên Windows, cấu hình trong `requirements.txt` cài PaddlePaddle GPU CUDA 12.9. Xem [hướng dẫn OCR](OCR/README.md) để biết yêu cầu GPU và cách chạy phù hợp với môi trường.
+OCR dùng PaddleOCR; trên Windows, cấu hình trong `OCR/requirements.txt` cài PaddlePaddle GPU CUDA 12.9. Xem [hướng dẫn OCR](OCR/README.md) để biết chi tiết cài đặt GPU, preload model và cách theo dõi hiệu năng.
 
 ### 1. Chuẩn bị cấu hình
 
@@ -69,17 +69,30 @@ Cập nhật các giá trị phù hợp trong từng file, đặc biệt là th�
 
 ### 2. Khởi động OCR
 
-Mở terminal riêng:
+**Cài đặt lần đầu** (chỉ cần chạy 1 lần khi tạo môi trường mới hoặc khi đổi `OCR/requirements.txt`):
 
 ```powershell
 cd OCR
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn app:app --host 127.0.0.1 --port 8000
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-API OCR mặc định chạy tại `http://localhost:8000`; tài liệu tương tác tại `http://localhost:8000/docs`.
+Khuyến nghị đặt `PRELOAD_OCR=true` trong `OCR\.env` để nạp sẵn model lên GPU ngay khi khởi động.
+
+**Chạy hằng ngày** (mở terminal riêng tại thư mục gốc; dùng script để luôn chạy đúng `OCR\.venv` có GPU, tránh nhầm Python toàn cục):
+
+```powershell
+.\OCR\run_ocr.ps1
+```
+
+Hoặc chạy trực tiếp trong thư mục `OCR`:
+
+```powershell
+cd OCR
+.\.venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8000
+```
+
+API OCR mặc định chạy tại `http://127.0.0.1:8000`; kiểm tra trạng thái GPU tại `http://127.0.0.1:8000/health` (`ocr_device: "gpu:0"`, `cuda_available: true`) và tài liệu tương tác tại `http://127.0.0.1:8000/docs`.
 
 ### 3. Khởi động backend
 
@@ -104,12 +117,6 @@ npm run dev
 
 Mở `http://localhost:3000` để sử dụng ứng dụng. Frontend mặc định gọi backend tại `http://localhost:8080`; có thể thay đổi trong `financial-fe/.env.local`.
 
-### 5. Khởi động OCR
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn app:app --host 127.0.0.1 --port 8000
-
 ## Kiểm thử
 
 Chạy từng lệnh trong terminal riêng, từ thư mục gốc của repo:
@@ -129,7 +136,7 @@ npm run lint
 ```powershell
 # OCR
 cd OCR
-pytest tests/unit/
+.\.venv\Scripts\python.exe -m pytest tests/unit/
 ```
 
 ## Tài liệu tham khảo

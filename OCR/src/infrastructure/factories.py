@@ -26,7 +26,7 @@ class ServiceFactory:
     def create_ocr_engine(
         use_gpu: bool = True,
         lang: str = "vi",
-        enable_layout: bool = True,
+        enable_layout: bool = False,
         use_table_recognition: bool = False,
     ) -> PaddleOCREngine:
         """Khởi tạo hoặc tái sử dụng phiên bản dùng chung (singleton) của động cơ PaddleOCREngine.

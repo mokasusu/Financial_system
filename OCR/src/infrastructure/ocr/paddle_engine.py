@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -37,9 +38,12 @@ if os.name == "nt":
     except Exception:
         pass
 
-# Thiết lập cờ môi trường PaddlePaddle để ngăn ngừa lỗi oneDNN PIR unsupported attribute
+# Thiết lập cờ môi trường PaddlePaddle/PaddleX:
+# - Tắt oneDNN PIR tránh lỗi unsupported attribute
+# - Bỏ qua bước kiểm tra kết nối hoster mỗi lần khởi động để tăng tốc nạp model từ cache local
 os.environ.setdefault("PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT", "0")
 os.environ.setdefault("FLAGS_use_mkldnn", "0")
+os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 
 import cv2
 import numpy as np
@@ -106,6 +110,7 @@ _FINANCIAL_CODE_OR_NUM_RE = re.compile(
 # Từ điển lưu trữ các phiên bản động cơ đơn thể (singleton) theo bộ khóa cấu hình
 _SHARED_ENGINES: Dict[Tuple[str, bool, bool, bool, bool, int], "PaddleOCREngine"] = {}
 _SHARED_PADDLE_ENGINE: Optional["PaddleOCREngine"] = None
+_SHARED_ENGINES_LOCK = threading.Lock()
 
 
 def get_shared_paddle_engine(
@@ -136,26 +141,29 @@ def get_shared_paddle_engine(
     global _SHARED_ENGINES, _SHARED_PADDLE_ENGINE
     key = (lang, use_gpu, use_angle_cls, enable_layout, use_table_recognition, text_det_limit_side_len)
     if key not in _SHARED_ENGINES:
-        engine = PaddleOCREngine(
-            use_gpu=use_gpu,
-            lang=lang,
-            use_angle_cls=use_angle_cls,
-            enable_layout=enable_layout,
-            use_table_recognition=use_table_recognition,
-            text_det_limit_side_len=text_det_limit_side_len,
-            **kwargs,
-        )
-        _SHARED_ENGINES[key] = engine
-        if _SHARED_PADDLE_ENGINE is None:
-            _SHARED_PADDLE_ENGINE = engine
+        with _SHARED_ENGINES_LOCK:
+            if key not in _SHARED_ENGINES:
+                engine = PaddleOCREngine(
+                    use_gpu=use_gpu,
+                    lang=lang,
+                    use_angle_cls=use_angle_cls,
+                    enable_layout=enable_layout,
+                    use_table_recognition=use_table_recognition,
+                    text_det_limit_side_len=text_det_limit_side_len,
+                    **kwargs,
+                )
+                _SHARED_ENGINES[key] = engine
+                if _SHARED_PADDLE_ENGINE is None:
+                    _SHARED_PADDLE_ENGINE = engine
     return _SHARED_ENGINES[key]
 
 
 def reset_shared_paddle_engine() -> None:
     """Xóa bỏ các phiên bản động cơ dùng chung để giải phóng tài nguyên bộ nhớ (hữu ích cho unit test)."""
     global _SHARED_ENGINES, _SHARED_PADDLE_ENGINE
-    _SHARED_ENGINES.clear()
-    _SHARED_PADDLE_ENGINE = None
+    with _SHARED_ENGINES_LOCK:
+        _SHARED_ENGINES.clear()
+        _SHARED_PADDLE_ENGINE = None
 
 
 class PaddleOCREngine:
@@ -204,6 +212,7 @@ class PaddleOCREngine:
         self._ocr_engine: Optional[Any] = ocr_engine
         self._structure_engine: Optional[Any] = structure_engine
         self._cuda_available: Optional[bool] = None
+        self._init_lock = threading.Lock()
 
         # Trạng thái chẩn đoán và thực thi
         self.active_device: Optional[str] = None
@@ -244,8 +253,21 @@ class PaddleOCREngine:
 
         return self._cuda_available
 
-    def release_memory(self) -> None:
-        """Giải phóng bộ nhớ đệm VRAM của GPU và kích hoạt gom rác Python Garbage Collector."""
+    def release_memory(self, force: bool = True, vram_threshold_bytes: int = 2 * 1024 * 1024 * 1024) -> None:
+        """Giải phóng bộ nhớ đệm VRAM của GPU và kích hoạt gom rác Python Garbage Collector.
+
+        Khi `force=False`, chỉ dọn bộ nhớ khi VRAM đang cấp phát vượt ngưỡng `vram_threshold_bytes`
+        (mặc định 2 GB) để tránh đồng bộ CUDA liên tục giữa các trang trên GPU 4 GB.
+        """
+        if not force:
+            try:
+                import paddle
+                if hasattr(paddle.device, "cuda") and hasattr(paddle.device.cuda, "memory_allocated"):
+                    if int(paddle.device.cuda.memory_allocated()) < vram_threshold_bytes:
+                        return
+            except Exception:
+                return
+
         try:
             import paddle
             if hasattr(paddle.device, "cuda") and hasattr(paddle.device.cuda, "empty_cache"):
@@ -253,6 +275,33 @@ class PaddleOCREngine:
         except Exception:
             pass
         gc.collect()
+
+    def warmup(self) -> str:
+        """Nạp sẵn trọng số PaddleOCR và khởi tạo ngữ cảnh CUDA (nếu có GPU) để request đầu chạy mượt.
+
+        Returns:
+            str: Thiết bị thực tế đang hoạt động ("gpu:0" hoặc "cpu").
+        """
+        engine = self._get_ocr_engine()
+        try:
+            dummy = np.full((64, 192, 3), 255, dtype=np.uint8)
+            if hasattr(engine, "predict"):
+                engine.predict(dummy)
+            elif hasattr(engine, "ocr"):
+                engine.ocr(dummy)
+        except Exception as exc:
+            logger.debug("OCR warmup dummy pass skipped: %s", exc)
+        return self.active_device or ("gpu:0" if (self.use_gpu and self._check_cuda()) else "cpu")
+
+    def get_runtime_status(self) -> Dict[str, Any]:
+        """Trả về trạng thái thiết bị OCR phục vụ endpoint /health mà không ép nạp trọng số."""
+        cuda_ok = self._check_cuda() if self.is_available() else False
+        expected_device = "gpu:0" if (self.use_gpu and cuda_ok) else "cpu"
+        return {
+            "ocr_loaded": self._ocr_engine is not None,
+            "cuda_available": cuda_ok,
+            "ocr_device": self.active_device or expected_device,
+        }
 
     def _get_ocr_engine(self) -> Any:
         """Khởi tạo lười (lazy loading) phiên bản PaddleOCR với thiết bị phần cứng tối ưu.
@@ -267,55 +316,59 @@ class PaddleOCREngine:
         if self._ocr_engine is not None:
             return self._ocr_engine
 
-        if not self.is_available():
-            raise RuntimeError("PaddlePaddle or PaddleOCR is not installed.")
+        with self._init_lock:
+            if self._ocr_engine is not None:
+                return self._ocr_engine
 
-        from paddleocr import PaddleOCR
+            if not self.is_available():
+                raise RuntimeError("PaddlePaddle or PaddleOCR is not installed.")
 
-        # Xác định thiết bị thực tế
-        cuda_ok = self.use_gpu and self._check_cuda()
-        device_str = "gpu:0" if cuda_ok else "cpu"
-        if self.use_gpu and not cuda_ok:
-            logger.warning(
-                "GPU acceleration requested (use_gpu=True), but PaddlePaddle has no CUDA support. Running on CPU (device='cpu')."
-            )
+            from paddleocr import PaddleOCR
 
-        self.active_device = device_str
-        logger.info("Initializing PaddleOCR (lang=%s, device=%s)...", self.lang, device_str)
+            # Xác định thiết bị thực tế
+            cuda_ok = self.use_gpu and self._check_cuda()
+            device_str = "gpu:0" if cuda_ok else "cpu"
+            if self.use_gpu and not cuda_ok:
+                logger.warning(
+                    "GPU acceleration requested (use_gpu=True), but PaddlePaddle has no CUDA support. Running on CPU (device='cpu')."
+                )
 
-        init_kwargs: Dict[str, Any] = {
-            "text_detection_model_name": "PP-OCRv5_mobile_det",
-            "text_recognition_model_name": "latin_PP-OCRv5_mobile_rec",
-            "use_doc_unwarping": False,
-            "use_doc_orientation_classify": False,
-            "use_textline_orientation": False,
-            "text_det_limit_side_len": self.text_det_limit_side_len,
-            "enable_mkldnn": False,
-            "device": device_str,
-        }
+            self.active_device = device_str
+            logger.info("Initializing PaddleOCR (lang=%s, device=%s)...", self.lang, device_str)
 
-        try:
-            self._ocr_engine = PaddleOCR(**init_kwargs)
-            self.effective_config = init_kwargs.copy()
-        except TypeError as te:
-            # Cơ chế dự phòng cho PaddleOCR 2.x cũ dùng use_gpu
-            logger.warning("PaddleOCR modern initialization failed (%s); trying legacy parameter format...", te)
-            legacy_kwargs = {
-                "lang": self.lang,
-                "use_gpu": cuda_ok,
-                "use_angle_cls": self.use_angle_cls,
+            init_kwargs: Dict[str, Any] = {
+                "text_detection_model_name": "PP-OCRv5_mobile_det",
+                "text_recognition_model_name": "latin_PP-OCRv5_mobile_rec",
+                "use_doc_unwarping": False,
+                "use_doc_orientation_classify": False,
+                "use_textline_orientation": False,
+                "text_det_limit_side_len": self.text_det_limit_side_len,
+                "enable_mkldnn": False,
+                "device": device_str,
             }
+
             try:
-                self._ocr_engine = PaddleOCR(**legacy_kwargs)
-                self.effective_config = legacy_kwargs.copy()
-            except Exception as e2:
-                self.last_error = f"Legacy PaddleOCR initialization failed: {e2}"
-                logger.error("All PaddleOCR initialization attempts failed: %s", e2, exc_info=True)
-                raise PaddleOCREngineError(f"Failed to initialize PaddleOCR: {e2}") from e2
-        except Exception as exc:
-            self.last_error = f"PaddleOCR initialization failed: {exc}"
-            logger.error("PaddleOCR initialization failed: %s", exc, exc_info=True)
-            raise PaddleOCREngineError(f"Failed to initialize PaddleOCR: {exc}") from exc
+                self._ocr_engine = PaddleOCR(**init_kwargs)
+                self.effective_config = init_kwargs.copy()
+            except TypeError as te:
+                # Cơ chế dự phòng cho PaddleOCR 2.x cũ dùng use_gpu
+                logger.warning("PaddleOCR modern initialization failed (%s); trying legacy parameter format...", te)
+                legacy_kwargs = {
+                    "lang": self.lang,
+                    "use_gpu": cuda_ok,
+                    "use_angle_cls": self.use_angle_cls,
+                }
+                try:
+                    self._ocr_engine = PaddleOCR(**legacy_kwargs)
+                    self.effective_config = legacy_kwargs.copy()
+                except Exception as e2:
+                    self.last_error = f"Legacy PaddleOCR initialization failed: {e2}"
+                    logger.error("All PaddleOCR initialization attempts failed: %s", e2, exc_info=True)
+                    raise PaddleOCREngineError(f"Failed to initialize PaddleOCR: {e2}") from e2
+            except Exception as exc:
+                self.last_error = f"PaddleOCR initialization failed: {exc}"
+                logger.error("PaddleOCR initialization failed: %s", exc, exc_info=True)
+                raise PaddleOCREngineError(f"Failed to initialize PaddleOCR: {exc}") from exc
 
         return self._ocr_engine
 
@@ -1046,8 +1099,8 @@ class PaddleOCREngine:
         # BƯỚC 1: Thực thi OCR một lượt duy nhất trên toàn bộ trang ảnh (1 forward pass)
         merged_text, avg_conf, items_with_box, unboxed_items = self.ocr_image_detailed(img)
 
-        # Giải phóng bộ nhớ đệm VRAM ngay sau khi suy luận
-        self.release_memory()
+        # Chỉ giải phóng bộ nhớ đệm VRAM giữa các trang nếu vượt ngưỡng an toàn (tránh đồng bộ CUDA mỗi trang)
+        self.release_memory(force=False)
 
         if not self.enable_layout:
             fallback_region = LayoutRegion(

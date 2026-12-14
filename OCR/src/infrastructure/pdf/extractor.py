@@ -278,6 +278,9 @@ class PDFExtractor:
         duration = round(time.perf_counter() - start_time, 3)
         overall_success = (len(doc_errors) == 0) and (total_pages > 0)
 
+        if has_ocr_pages and self.paddle_engine is not None and hasattr(self.paddle_engine, "release_memory"):
+            self.paddle_engine.release_memory()
+
         # Suy luận trạng thái cấp tài liệu
         if not overall_success or any(p.status == ExtractionStatus.FAILED for p in pages_result):
             doc_status = (

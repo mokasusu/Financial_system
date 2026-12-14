@@ -70,12 +70,43 @@ def create_app(
                     holder["pipeline"] = pipeline_factory()
         return holder["pipeline"]  # type: ignore[return-value]
 
+    def _preload_ocr_model() -> None:
+        try:
+            pipeline = get_pipeline()
+            extractor = pipeline._get_extractor() if hasattr(pipeline, "_get_extractor") else getattr(pipeline, "extractor", None)
+            paddle_engine = getattr(extractor, "paddle_engine", None)
+            if paddle_engine is not None and hasattr(paddle_engine, "warmup"):
+                device = paddle_engine.warmup()
+                logger.info("Preloaded PaddleOCR engine successfully on device=%s", device)
+        except Exception as exc:
+            logger.warning("Preload OCR engine failed (will retry on first request): %s", exc)
+
+    def _get_ocr_runtime_status() -> Dict[str, Any]:
+        pipeline = holder["pipeline"]
+        if pipeline is not None:
+            extractor = getattr(pipeline, "extractor", None)
+            paddle_engine = getattr(extractor, "paddle_engine", None)
+            if paddle_engine is not None and hasattr(paddle_engine, "get_runtime_status"):
+                return paddle_engine.get_runtime_status()
+        try:
+            import paddle
+            cuda_ok = bool(getattr(paddle.device, "is_compiled_with_cuda", lambda: False)()) and (
+                int(getattr(paddle.device.cuda, "device_count", lambda: 0)()) > 0
+            )
+            return {
+                "ocr_loaded": False,
+                "cuda_available": cuda_ok,
+                "ocr_device": "gpu:0" if cuda_ok else "cpu",
+            }
+        except Exception:
+            return {"ocr_loaded": False, "cuda_available": False, "ocr_device": "cpu"}
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         if not settings.api_keys:
             logger.warning("API_KEYS chưa được đặt: API đang MỞ, không yêu cầu xác thực.")
         if settings.preload_ocr:
-            threading.Thread(target=get_pipeline, daemon=True).start()
+            threading.Thread(target=_preload_ocr_model, daemon=True).start()
         yield
 
     app = FastAPI(
@@ -131,12 +162,14 @@ def create_app(
     # ---- Endpoints --------------------------------------------------------------------------------
     @app.get("/health", tags=["system"], summary="Kiểm tra dịch vụ còn sống")
     def health() -> Dict[str, Any]:
+        ocr_status = _get_ocr_runtime_status()
         return {
             "status": "ok",
             "version": API_VERSION,
             "auth_required": bool(settings.api_keys),
             "supported_standards": ["TT99/2025/TT-BTC", "TT200/2014/TT-BTC"],
             "max_upload_mb": settings.max_upload_bytes // (1024 * 1024),
+            **ocr_status,
         }
 
     @app.post(
