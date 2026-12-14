@@ -14,6 +14,7 @@ import { MANUAL_ENTRY_CONTENT_TYPE } from "@/features/auth/roles";
 import { useStatementFileUrl } from "@/features/statements/use-statement-file-url";
 import { formatFinancialAmount, parseFinancialAmountInput } from "@/lib/utils";
 import { PipelineStepper } from "@/features/statements/components/pipeline-stepper";
+import { sortStatementItems } from "@/features/statements/sort-items";
 import type { StatementItem } from "@/features/statements/types";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -343,7 +344,7 @@ export default function StatementAnalysisPipelinePage({ params }: AnalysisPagePr
   const [itemDrafts, setItemDrafts] = useState<Record<number, StatementItemDraft>>({});
   const editableItems: EditableStatementItem[] = useMemo(
     () =>
-      items.map((item) => ({
+      sortStatementItems(items).map((item) => ({
         ...item,
         currentValue:
           itemDrafts[item.id]?.currentValue ??

@@ -14,6 +14,7 @@ from src.domain.accounting.vas_registry import (
     find_best_label_matches,
     label_compatibility_score,
 )
+from src.domain.accounting.vietnamese_ocr_dict import VietnameseOCRDictionary
 from src.domain.models.line_item import AccountingStandard
 
 logger = logging.getLogger(__name__)
@@ -172,6 +173,11 @@ class FinancialLexiconCorrector:
         cls._INITIALIZED = True
 
     @classmethod
+    def restore_dropped_chars(cls, text: str, *, is_line_label: bool = False) -> str:
+        """Khôi phục các từ/cụm từ tiếng Việt bị OCR đọc thiếu chữ cái (mất nguyên âm có dấu)."""
+        return VietnameseOCRDictionary.restore(text, is_line_label=is_line_label)
+
+    @classmethod
     def correct_label(
         cls,
         raw_label: str,
@@ -192,14 +198,16 @@ class FinancialLexiconCorrector:
         Returns:
             Tuple[str, bool]: (Tên chỉ tiêu đã hiệu đính, True nếu có chỉnh sửa / False nếu giữ nguyên).
         """
-        if context == "cash_flow":  # bảng hiệu đính chỉ phục vụ CĐKT/KQKD; mã số B03 trùng mã B02 nên không dùng
-            return raw_label, False
+        restored_raw = cls.restore_dropped_chars(raw_label, is_line_label=True)
+        was_char_restored = restored_raw != raw_label
+        if context == "cash_flow":  # bảng hiệu đính chỉ phục vụ CĐKT/KQKD; mã số B03 trùng mã B02 nên chỉ khôi phục chữ thiếu
+            return restored_raw, was_char_restored
         cls._ensure_initialized()
-        cleaned_raw = AccountingNumberNormalizer.clean_label(raw_label)
+        cleaned_raw = AccountingNumberNormalizer.clean_label(restored_raw)
         unaccented_raw = AccountingNumberNormalizer.strip_accents(cleaned_raw)
 
         if not unaccented_raw or len(unaccented_raw) < 3:
-            return raw_label, False
+            return restored_raw, was_char_restored
 
         # Giai đoạn 1: Định hướng tra cứu theo item_code nếu có (nhưng KHÔNG ép sửa nếu nhãn khớp mạnh với chỉ tiêu khác)
         if item_code:
@@ -276,7 +284,7 @@ class FinancialLexiconCorrector:
         if best_cand is not None and best_ratio >= cls.GLOBAL_THRESHOLD:
             return best_cand["standard_label"], True
 
-        return raw_label, False
+        return restored_raw, was_char_restored
 
     @classmethod
     def correct_label_agnostic(
@@ -288,29 +296,32 @@ class FinancialLexiconCorrector:
     ) -> Tuple[str, bool]:
         """Hiệu đính chính tả thuần theo nhãn (KHÔNG định kiến theo item_code) trên Full VAS Registry.
 
-        Chỉ sửa lỗi mất dấu/mất chữ cái OCR khi độ tương đồng đạt ngưỡng cao (>= 0.78)
+        Bước 0: Khôi phục các từ/cụm từ tiếng Việt bị OCR đọc thiếu chữ cái qua từ điển ngữ cảnh.
+        Bước 1: Chỉ chuẩn hóa sang nhãn VAS chuẩn khi độ tương đồng đạt ngưỡng cao (>= 0.78)
         và không có hai chỉ tiêu khác tên cạnh tranh sát nhau, tuyệt đối không đổi bản chất
         dòng chi tiết thành dòng tổng hợp.
         """
+        restored_raw = cls.restore_dropped_chars(raw_label, is_line_label=True)
+        was_char_restored = restored_raw != raw_label
         if context == "cash_flow":
-            return raw_label, False
-        cleaned_raw = AccountingNumberNormalizer.clean_label(raw_label)
+            return restored_raw, was_char_restored
+        cleaned_raw = AccountingNumberNormalizer.clean_label(restored_raw)
         unaccented_raw = AccountingNumberNormalizer.strip_accents(cleaned_raw)
         if not unaccented_raw or len(unaccented_raw) < 4:
-            return raw_label, False
+            return restored_raw, was_char_restored
 
         matches = find_best_label_matches(
-            raw_label=raw_label,
+            raw_label=restored_raw,
             statement=context,
             standard=standard,
             top_k=4,
         )
         if not matches:
-            return raw_label, False
+            return restored_raw, was_char_restored
 
         top_spec, top_score = matches[0]
         if top_score < threshold:
-            return raw_label, False
+            return restored_raw, was_char_restored
 
         top_std_unacc = AccountingNumberNormalizer.strip_accents(
             AccountingNumberNormalizer.clean_label(top_spec.standard_label)
@@ -319,20 +330,20 @@ class FinancialLexiconCorrector:
         if unaccented_raw == top_std_unacc:
             return top_spec.standard_label, True
 
-        # Kiểm tra độ mơ hồ: nếu có ứng viên khác tên bám sát (< 0.04 điểm) thì không tự ý sửa
+        # Kiểm tra độ mơ hồ: nếu có ứng viên khác tên bám sát (< 0.04 điểm) thì không tự ý sửa sang nhãn VAS
         for other_spec, other_score in matches[1:]:
             other_unacc = AccountingNumberNormalizer.strip_accents(
                 AccountingNumberNormalizer.clean_label(other_spec.standard_label)
             )
             if other_unacc != top_std_unacc and (top_score - other_score) < 0.04:
-                return raw_label, False
+                return restored_raw, was_char_restored
 
         # Yêu cầu SequenceMatcher thực tế đủ gần với tên chuẩn hoặc alias của top_spec
-        direct_compat = label_compatibility_score(raw_label, top_spec)
+        direct_compat = label_compatibility_score(restored_raw, top_spec)
         if direct_compat >= threshold:
             return top_spec.standard_label, True
 
-        return raw_label, False
+        return restored_raw, was_char_restored
 
     @classmethod
     def correct(

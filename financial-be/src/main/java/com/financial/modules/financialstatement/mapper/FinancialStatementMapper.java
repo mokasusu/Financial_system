@@ -10,16 +10,56 @@ import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Component
 public class FinancialStatementMapper {
+
+    private static final Pattern CODE_PATTERN = Pattern.compile("^\\s*0*(\\d+)([a-zA-Z]*)\\s*$");
+
+    /**
+     * Sắp xếp nhất quán các chỉ tiêu theo nhóm báo cáo (CĐKT -> KQKD -> LCTT)
+     * và theo mã số tăng dần tự nhiên (01, 02, 10, ..., 100, 110, 111, ..., 411, 411a, 411b, ..., 440)
+     * để các chỉ tiêu trong cùng một bảng luôn hiển thị liên tiếp nhau.
+     */
+    public static final Comparator<FinancialStatementItem> ITEM_DISPLAY_COMPARATOR = Comparator
+            .comparingInt((FinancialStatementItem i) ->
+                    i.getStatementType() != null ? i.getStatementType().ordinal() : Integer.MAX_VALUE)
+            .thenComparingInt(i -> extractCodeNumber(i.getCode()))
+            .thenComparing(i -> extractCodeSuffix(i.getCode()))
+            .thenComparing(i -> i.getCode() != null ? i.getCode().trim().toLowerCase() : "")
+            .thenComparing(i -> i.getId() != null ? i.getId() : Long.MAX_VALUE);
+
+    private static int extractCodeNumber(String code) {
+        if (code == null || code.isBlank()) return Integer.MAX_VALUE;
+        Matcher m = CODE_PATTERN.matcher(code);
+        if (m.matches()) {
+            try {
+                return Integer.parseInt(m.group(1));
+            } catch (NumberFormatException ignored) {
+                return Integer.MAX_VALUE;
+            }
+        }
+        return Integer.MAX_VALUE;
+    }
+
+    private static String extractCodeSuffix(String code) {
+        if (code == null || code.isBlank()) return "";
+        Matcher m = CODE_PATTERN.matcher(code);
+        return m.matches() ? m.group(2).toLowerCase() : "";
+    }
 
     public FinancialStatementResponse toResponse(FinancialStatement statement) {
         if (statement == null) return null;
 
         List<FinancialStatementItemResponse> itemResponses = statement.getItems() != null
-                ? statement.getItems().stream().map(this::toItemResponse).toList()
+                ? statement.getItems().stream()
+                        .sorted(ITEM_DISPLAY_COMPARATOR)
+                        .map(this::toItemResponse)
+                        .toList()
                 : Collections.emptyList();
 
         String resolvedCompanyName = statement.getLoanApplication() != null

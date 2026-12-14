@@ -20,6 +20,7 @@ from typing import Dict, List, Optional, Tuple
 
 from src.domain.accounting.canonical import CASH_FLOW_CANONICAL
 from src.domain.accounting.normalizer import AccountingNumberNormalizer
+from src.domain.accounting.vietnamese_ocr_dict import VietnameseOCRDictionary
 from src.domain.models.line_item import AccountingStandard
 
 
@@ -921,8 +922,8 @@ _TT200_BS_SPECS: Tuple[VASLineSpec, ...] = (
         statement="balance_sheet",
         canonical_key="owners_capital",
         parent_code="410",
-        aliases=("von dieu le", "von dau tu cua chu so huu"),
-        antipatterns=("co phieu pho thong", "co phieu uu dai", "von khac"),
+        aliases=("von dieu le", "von dau tu cua chu so huu", "von co phan"),
+        antipatterns=("co phieu pho thong", "co phieu uu dai", "von khac", "thang du"),
     ),
     VASLineSpec(
         code="411a",
@@ -1206,6 +1207,7 @@ _TT200_IS_SPECS: Tuple[VASLineSpec, ...] = (
         statement="income_statement",
         canonical_key="net_other_profit",
         is_summary=True,
+        aliases=("ket qua tu hoat dong khac", "kt qu t hot dng khac", "loi nhuan tu hoat dong khac"),
         antipatterns=("thu nhap", "chi phi", "truoc thue", "sau thue"),
     ),
     VASLineSpec(
@@ -1230,7 +1232,11 @@ _TT200_IS_SPECS: Tuple[VASLineSpec, ...] = (
         standard_label="Chi phí thuế thu nhập doanh nghiệp hoãn lại",
         statement="income_statement",
         canonical_key="deferred_tax_expense",
-        aliases=("chi phi thue tndn hoan lai",),
+        aliases=(
+            "chi phi thue tndn hoan lai",
+            "loi ich thue tndn hoan lai",
+            "loi ich thue thu nhap doanh nghiep hoan lai",
+        ),
         antipatterns=("hien hanh", "loi nhuan"),
     ),
     VASLineSpec(
@@ -1621,7 +1627,8 @@ def label_compatibility_score(raw_label: str, spec: VASLineSpec) -> float:
 
     Trả về 0.0 ngay lập tức nếu nhãn vi phạm bất kỳ antipattern nào của spec.
     """
-    u_lbl = _normalize_for_match(raw_label)
+    restored_label = VietnameseOCRDictionary.restore(raw_label, is_line_label=True)
+    u_lbl = _normalize_for_match(restored_label)
     if not u_lbl or len(u_lbl) < 2:
         return 0.0
 
@@ -1659,8 +1666,9 @@ def label_compatibility_score(raw_label: str, spec: VASLineSpec) -> float:
             0.55 * seq_ratio + 0.45 * max(tok_f1, content_f1),
             sub_score,
         )
-        # Nhấn mạnh khớp gần chính xác cho aliases ngắn như "htk", "tsnh" chỉ khi exact match
-        if len(u_cand) <= 5 and u_lbl != u_cand:
+        # Nhấn mạnh khớp gần chính xác cho aliases viết tắt ngắn (như 'htk', 'tsnh'),
+        # nhưng KHÔNG ép trần 0.40 cho tên chuẩn chính thức (idx == 0, VD: 'Tiền' vs OCR 'Tin')
+        if idx > 0 and len(u_cand) <= 5 and u_lbl != u_cand:
             blended = min(blended, 0.40)
 
         if blended > best:
@@ -1676,13 +1684,14 @@ def find_best_label_matches(
     top_k: int = 3,
 ) -> List[Tuple[VASLineSpec, float]]:
     """Tìm top-K dòng chuẩn trong Full VAS Registry khớp nhất với nhãn."""
-    u_lbl = _normalize_for_match(raw_label)
+    restored_label = VietnameseOCRDictionary.restore(raw_label, is_line_label=True)
+    u_lbl = _normalize_for_match(restored_label)
     if not u_lbl or len(u_lbl) < 2:
         return []
 
     scored: List[Tuple[VASLineSpec, float]] = []
     for spec in get_registry(statement, standard):
-        sc = label_compatibility_score(raw_label, spec)
+        sc = label_compatibility_score(restored_label, spec)
         if sc > 0.0:
             scored.append((spec, sc))
 
@@ -1720,7 +1729,8 @@ def verify_code_label_agreement(
         )
 
     # Nếu nhãn rỗng hoặc quá ngắn không thể kiểm chứng dương tính -> không cho phép AGREED mù quáng
-    u_lbl = _normalize_for_match(raw_label)
+    restored_label = VietnameseOCRDictionary.restore(raw_label, is_line_label=True)
+    u_lbl = _normalize_for_match(restored_label)
     if len(u_lbl) < 2:
         return CodeLabelVerdict(
             status=AgreementStatus.CONFLICT_REJECTED,
@@ -1733,13 +1743,13 @@ def verify_code_label_agreement(
     best_code_spec = code_specs[0]
     best_code_compat = -1.0
     for sp in code_specs:
-        sc = label_compatibility_score(raw_label, sp)
+        sc = label_compatibility_score(restored_label, sp)
         if sc > best_code_compat:
             best_code_compat = sc
             best_code_spec = sp
 
     # Tìm ứng viên khớp nhãn tốt nhất trên toàn bộ Full VAS Registry
-    top_label_matches = find_best_label_matches(raw_label, statement, standard, top_k=5)
+    top_label_matches = find_best_label_matches(restored_label, statement, standard, top_k=5)
     best_label_spec: Optional[VASLineSpec] = None
     best_label_score: float = 0.0
     if top_label_matches:

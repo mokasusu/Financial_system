@@ -19,6 +19,7 @@ from src.domain.accounting.metadata_extractor import (
     TableColumnSchema,
 )
 from src.domain.accounting.normalizer import AccountingNumberNormalizer
+from src.domain.accounting.vietnamese_ocr_dict import VietnameseOCRDictionary
 from src.domain.models.ocr import PositionedToken
 
 
@@ -203,9 +204,12 @@ class SpatialTableGridBuilder:
             col_anchors=norm_anchors,
         )
 
-        # Bước 5: Đổ từng dòng vào ma trận lưới bảo toàn ô trống + gắn cờ spans_cols khi dính cột
+        # Bước 5: Đổ từng dòng (từ khối tiêu đề trở xuống; bỏ qua các dòng tên công ty/tiêu đề văn bản phía trên bảng)
         grid_rows: List[GridRow] = []
+        min_keep_idx = min(header_line_indices) if header_line_indices else 0
         for idx, spans in enumerate(span_lines):
+            if idx < min_keep_idx:
+                continue
             y0 = min(s.y0 for s in spans)
             y1 = max(s.y1 for s in spans)
             is_hdr = idx in header_line_indices
@@ -214,6 +218,8 @@ class SpatialTableGridBuilder:
                 intervals=refined_intervals,
                 anchors=anchors_abs,
                 schema=updated_schema,
+                page_width=eff_width,
+                is_header=is_hdr,
             )
             is_col_idx = (not is_hdr) and idx <= data_start_idx + 1 and cls._is_column_index_row(cells)
             grid_rows.append(
@@ -321,7 +327,11 @@ class SpatialTableGridBuilder:
             cur_is_num = cls._is_numeric_like_token(tok.text)
 
             should_split = False
-            if prev_is_num and cur_is_num and gap >= max(1.5, med_h * 0.25):
+            prev_u = AccountingNumberNormalizer.strip_accents(prev.text.strip()).lower()
+            cur_u = AccountingNumberNormalizer.strip_accents(tok.text.strip()).lower()
+            if prev_u == "ma" and (cur_u.startswith("thuy") or cur_u in ("tm", "t.m", "note", "notes")):
+                should_split = True
+            elif prev_is_num and cur_is_num and gap >= max(1.5, med_h * 0.25):
                 # Hai số / mã số / thuyết minh đứng cạnh nhau có khe hở -> khác ô
                 should_split = True
             elif (prev_is_num or cur_is_num) and gap >= max(3.0, med_h * 0.45):
@@ -360,7 +370,9 @@ class SpatialTableGridBuilder:
         """Nhận diện dòng tiêu đề văn bản / siêu dữ liệu hành chính (KHÔNG phải tiêu đề cột bảng)."""
         if not spans:
             return True
-        joined = AccountingNumberNormalizer.strip_accents(" ".join(s.text for s in spans).lower())
+        joined = AccountingNumberNormalizer.strip_accents(
+            VietnameseOCRDictionary.restore(" ".join(s.text for s in spans)).lower()
+        )
         # Dòng hành chính / tiêu đề báo cáo / ngày lập / đơn vị tính
         doc_markers = (
             "bao cao ", "bang can doi", "mau so", "mau b", "ban hanh", "thong tu",
@@ -384,18 +396,30 @@ class SpatialTableGridBuilder:
             return False
         if SpatialTableGridBuilder._is_document_title_or_metadata_line(spans):
             return False
-        joined = AccountingNumberNormalizer.strip_accents(" ".join(s.text for s in spans).lower())
+        joined = AccountingNumberNormalizer.strip_accents(
+            VietnameseOCRDictionary.restore(" ".join(s.text for s in spans)).lower()
+        )
+        # Dòng đề mục nhóm B01 độc lập trên 1 span (VD: 'Tài sản ngắn hạn', 'Tài sản dài hạn', 'TÀI SẢN', 'NGUỒN VỐN')
+        # KHÔNG bao giờ là tầng con của header cột bảng!
+        if len(spans) == 1 and any(
+            k in joined for k in ("tai san ngan han", "tai san dai han", "no phai tra", "von chu so huu")
+        ):
+            return False
         header_signals = (
-            "chi tieu", "ma so", "thuyet minh", "tai san", "nguon von",
+            "chi tieu", "ma so", "ma s", "ma thuy", "thuyet minh", "thuyt minh",
             "so cuoi", "so dau", "cuoi nam", "dau nam", "cuoi ky", "dau ky",
             "nam nay", "nam truoc", "ky nay", "ky truoc",
             "items", "code", "note", "closing", "opening", "ending", "beginning",
         )
         if any(k in joined for k in header_signals):
             return True
+        if len(spans) >= 2 and ("tai san" in joined or "nguon von" in joined):
+            return True
         if re.search(r"\b\d{1,2}[/.-]\d{1,2}[/.-](?:19|20)\d{2}\b", joined):
             return True
         if re.search(r"\b(?:quy|nam)\s+(?:\d{1,4}|[ivx]+)\b", joined):
+            return True
+        if len(re.findall(r"\b(?:19|20)\d{2}\b", joined)) >= 2:
             return True
         return False
 
@@ -468,6 +492,27 @@ class SpatialTableGridBuilder:
 
             bounds_abs = [(x0, x1) for _, x0, x1 in merged_cols]
             if schema.has_period_columns():
+                # BCTC thực tế (VD mẫu KPMG/PwC) thường bỏ trống tiêu đề cột 0 ('Chỉ tiêu'),
+                # chỉ in 'Mã số | Thuyết minh | 31/12/2025 | 1/1/2025' bắt đầu từ giữa trang (~40% width).
+                # Tự động bổ sung cột nhãn ẩn bên trái (label_col=0) để lưới tọa độ X bảo toàn ô trống!
+                if schema.label_col is None and bounds_abs and bounds_abs[0][0] >= page_width * 0.22:
+                    implicit_label_right = max(1.0, bounds_abs[0][0] - 8.0)
+                    bounds_abs = [(0.0, implicit_label_right)] + bounds_abs
+                    schema = TableColumnSchema(
+                        label_col=0,
+                        code_col=schema.code_col + 1 if schema.code_col is not None else None,
+                        note_col=schema.note_col + 1 if schema.note_col is not None else None,
+                        stt_col=schema.stt_col + 1 if schema.stt_col is not None else None,
+                        current_col=schema.current_col + 1 if schema.current_col is not None else None,
+                        previous_col=schema.previous_col + 1 if schema.previous_col is not None else None,
+                        ignored_numeric_cols=tuple(c + 1 for c in schema.ignored_numeric_cols),
+                        current_num_pos=schema.current_num_pos,
+                        previous_num_pos=schema.previous_num_pos,
+                        total_numeric_cols=schema.total_numeric_cols,
+                        current_header=schema.current_header,
+                        previous_header=schema.previous_header,
+                        num_cols=schema.num_cols + 1,
+                    )
                 # Tìm thấy header đầy đủ có cột kỳ -> chọn ngay (ưu tiên khối header đầu bảng)
                 return schema, set(block_indices), bounds_abs
 
@@ -482,7 +527,9 @@ class SpatialTableGridBuilder:
         """Kiểm tra dòng ngắn có phải phụ đề song ngữ (VD: 'VND', 'As at', '31/12/2025') hoặc nửa từ xuống dòng."""
         if not spans or SpatialTableGridBuilder._has_formatted_amount(spans):
             return False
-        joined = AccountingNumberNormalizer.strip_accents(" ".join(s.text for s in spans).lower())
+        joined = AccountingNumberNormalizer.strip_accents(
+            VietnameseOCRDictionary.restore(" ".join(s.text for s in spans)).lower()
+        )
         sub_keywords = (
             "vnd", "usd", "dong", "trieu", "ty", "nghin",
             "as at", "ending", "opening", "closing", "beginning",
@@ -575,9 +622,22 @@ class SpatialTableGridBuilder:
             c_mid = (cx0 + cx1) / 2.0
 
             parts: List[str] = []
-            for _, ps, _ in parent_spans:
+            for _, ps, children in parent_spans:
                 if ps.x0 - 4.0 <= c_mid <= ps.x1 + 4.0:
-                    parts.append(ps.text.strip())
+                    ps_txt = ps.text.strip()
+                    ps_u = AccountingNumberNormalizer.strip_accents(ps_txt).lower()
+                    # Nếu hộp OCR cha bị gộp 2 tiêu đề riêng biệt 'Mã Thuyết' phủ lên 2 cột con ('số', 'minh')
+                    # thì tách riêng 'Mã' cho con trái và 'Thuyết' cho con phải
+                    if re.fullmatch(r"ma\s+thuy[a-z]*", ps_u) and len(children) == 2:
+                        sorted_ch = sorted(children, key=lambda c: c.x_center)
+                        ps_words = ps_txt.split()
+                        if len(ps_words) == 2:
+                            if abs(c_mid - sorted_ch[0].x_center) <= abs(c_mid - sorted_ch[1].x_center):
+                                parts.append(ps_words[0])
+                            else:
+                                parts.append(ps_words[1])
+                            continue
+                    parts.append(ps_txt)
             for _, s in cluster:
                 if s.text.strip():
                     parts.append(s.text.strip())
@@ -627,6 +687,7 @@ class SpatialTableGridBuilder:
             occupancy = np.zeros(num_bins, dtype=np.int32)
             # Lưu phân bố x1/x_center các span dữ liệu rơi gần từng cột để hiệu chỉnh neo
             col_right_samples: List[List[float]] = [[] for _ in range(num_cols)]
+            col_formatted_right_samples: List[List[float]] = [[] for _ in range(num_cols)]
             col_center_samples: List[List[float]] = [[] for _ in range(num_cols)]
             col_left_samples: List[List[float]] = [[] for _ in range(num_cols)]
 
@@ -647,9 +708,19 @@ class SpatialTableGridBuilder:
                     for k, cut in enumerate(init_cuts):
                         if s.x_center >= cut:
                             best_k = k + 1
+                    # Không cho nhiễu lề phải (dấu giáp lai nằm xa mép phải header cột cuối) làm lệch tâm/neo cột cuối
+                    if (
+                        best_k == num_cols - 1
+                        and schema.role_of_col(best_k) in ("current", "previous", "ignored")
+                        and s.x0 > header_bounds_abs[-1][1] + max(10.0, page_width * 0.03)
+                        and not _FORMATTED_AMOUNT_RE.search(s.text)
+                    ):
+                        continue
                     col_left_samples[best_k].append(s.x0)
                     col_center_samples[best_k].append(s.x_center)
                     col_right_samples[best_k].append(s.x1)
+                    if _FORMATTED_AMOUNT_RE.search(s.text):
+                        col_formatted_right_samples[best_k].append(s.x1)
 
             # Cập nhật điểm neo theo trung vị dữ liệu thực tế
             for k in range(num_cols):
@@ -657,7 +728,10 @@ class SpatialTableGridBuilder:
                 if role == "label" and col_left_samples[k]:
                     anchors[k] = float(np.median(col_left_samples[k]))
                 elif role in ("current", "previous", "ignored") and col_right_samples[k]:
-                    anchors[k] = float(np.median(col_right_samples[k]))
+                    if len(col_formatted_right_samples[k]) >= 2:
+                        anchors[k] = float(np.median(col_formatted_right_samples[k]))
+                    else:
+                        anchors[k] = float(np.median(col_right_samples[k]))
                 elif col_center_samples[k]:
                     anchors[k] = float(np.median(col_center_samples[k]))
 
@@ -756,13 +830,30 @@ class SpatialTableGridBuilder:
         intervals: List[Tuple[float, float]],
         anchors: List[float],
         schema: TableColumnSchema,
+        page_width: float = 0.0,
+        is_header: bool = False,
     ) -> List[GridCell]:
         """Gán từng CellSpan vào cột X tối ưu, bảo toàn ô trống và gắn cờ ô dính cột."""
         num_cols = len(intervals)
         buckets: List[List[CellSpan]] = [[] for _ in range(num_cols)]
         spanning_flags: List[Tuple[int, ...]] = [() for _ in range(num_cols)]
 
+        # Ngưỡng lọc nhiễu lề phải (tỷ lệ theo eff_w để bất biến giữa tọa độ pt và px)
+        right_margin_cutoff: Optional[float] = None
+        if not is_header and num_cols >= 2 and anchors:
+            last_role = schema.role_of_col(num_cols - 1)
+            if last_role in ("current", "previous", "ignored"):
+                eff_w = page_width if page_width > 0 else intervals[-1][1]
+                right_margin_cutoff = anchors[-1] + max(10.0, eff_w * 0.03)
+
         for span in spans:
+            if (
+                right_margin_cutoff is not None
+                and span.x0 > right_margin_cutoff
+                and not _FORMATTED_AMOUNT_RE.search(span.text)
+            ):
+                continue
+
             overlaps: List[Tuple[int, float]] = []
             for k, (left, right) in enumerate(intervals):
                 ov = max(0.0, min(span.x1, right) - max(span.x0, left))
@@ -778,9 +869,13 @@ class SpatialTableGridBuilder:
                 buckets[best_k].append(span)
                 continue
 
-            # Kiểm tra ô bị OCR gộp dính vắt ngang >= 2 cột (chỉ xét khi chuỗi có khoảng trắng có thể tách)
+            # Kiểm tra ô bị OCR gộp dính vắt ngang >= 2 cột (có khoảng trắng hoặc 2 số hàng nghìn dính liền)
             multi_cols: List[int] = []
-            if " " in span.text.strip():
+            can_split_span = (
+                " " in span.text.strip()
+                or len(AccountingNumberNormalizer.split_glued_amounts(span.text.strip())) >= 2
+            )
+            if can_split_span:
                 span_w = max(1.0, span.width)
                 for k, ov in overlaps:
                     col_w = max(1.0, intervals[k][1] - intervals[k][0])

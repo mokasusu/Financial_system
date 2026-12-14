@@ -416,7 +416,17 @@ class FinancialStatementParser:
                 continue
 
             parts = [p.strip() for p in cell_str.split(" ") if p.strip()]
+            if len(parts) == 1:
+                glued = AccountingNumberNormalizer.split_glued_amounts(parts[0])
+                if len(glued) > 1:
+                    expanded.extend(glued)
+                    continue
             if len(parts) > 1:
+                # Tách các số bị dính liền nhau bên trong từng phần tử con (nếu có)
+                unpacked_parts: List[str] = []
+                for p in parts:
+                    unpacked_parts.extend(AccountingNumberNormalizer.split_glued_amounts(p))
+                parts = unpacked_parts
                 # Kiểm tra từng phần xem có phải số tiền, mã số la mã hoặc mã số chỉ tiêu không
                 is_num_or_code = [
                     bool(
@@ -515,15 +525,19 @@ class FinancialStatementParser:
         clean = text.strip()
         if not clean:
             return True
-        u = AccountingNumberNormalizer.strip_accents(clean).upper()
+        restored = FinancialLexiconCorrector.restore_dropped_chars(clean, is_line_label=True)
+        u = AccountingNumberNormalizer.strip_accents(restored).upper()
+        # Tiêu đề phần bảng độc lập ('TÀI SẢN', 'NGUỒN VỐN') không phải tiền tố của dòng chỉ tiêu kế tiếp
+        if u in {"TAI SAN", "NGUON VON", "ASSETS", "RESOURCES", "EQUITY AND LIABILITIES"}:
+            return True
         # Tiêu đề phân mục lớn kiểu "A. TÀI SẢN NGẮN HẠN", "B - TÀI SẢN DÀI HẠN", "I. TIỀN..." (khi không có số)
         if re.match(r"^[A-D][\.\-\:\s]+(?:TAI SAN|NGUON VON|NO PHAI TRA|VON CHU SO HUU)", u):
             return True
         if re.match(r"^PHAN\s+[IVX0-9]+", u):
             return True
-        if StatementMetadataExtractor.is_statement_footer_line(clean):
+        if StatementMetadataExtractor.is_statement_footer_line(restored):
             return True
-        if re.search(r"BÁO CÁO|BẢNG CÂN ĐỐI|MẪU SỐ|NGÀY \d|ĐƠN VỊ TÍNH|Trang \d", clean, re.I):
+        if re.search(r"BÁO CÁO|BẢNG CÂN ĐỐI|MẪU SỐ|NGÀY \d|ĐƠN VỊ TÍNH|Trang \d", restored, re.I):
             return True
         return False
 
@@ -573,6 +587,7 @@ class FinancialStatementParser:
                 context=context,
                 standard=standard,
                 decimal_convention=self.decimal_convention,
+                pending_label=pending_label,
             )
 
             if resolved is None:
@@ -1119,10 +1134,11 @@ class FinancialStatementParser:
                 item_code = trailing_match.group(1).strip()
                 raw_label = raw_label[:trailing_match.start(1)].strip()
 
-        # Loại bỏ các biểu thức công thức như (100 = 110 + 120...) hoặc {30 = 20 + ...} khỏi nhãn
+        # Loại bỏ các biểu thức công thức như (100 = 110 + 120...) hoặc {30 = 20 + ...} và nhiễu dấu giáp lai đầu dòng
         while re.search(r"\{[^{}]*\}|\([^()]*\)", raw_label):
             raw_label = re.sub(r"\{[^{}]*\}|\([^()]*\)", "", raw_label).strip()
         raw_label = re.sub(r"\(mang sang trang sau\)|\(mang t trang trưc\)", "", raw_label, flags=re.I).strip()
+        raw_label = re.sub(r"^0\d{2}\s*[-–—]\s*", "", raw_label).strip()
 
         # Sửa lỗi chính tả thuần theo nhãn (KHÔNG định kiến theo item_code chưa xác thực)
         original_label = raw_label  # nhãn đúng như trên tài liệu, luôn trả về nguyên văn trong `raw_label`

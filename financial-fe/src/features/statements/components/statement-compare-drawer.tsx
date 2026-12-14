@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLoanApplicationStore } from "@/stores/loan-application-store";
 import { statementService } from "@/features/statements/services";
+import { sortStatementItems } from "@/features/statements/sort-items";
 import { useStatementFileUrl } from "@/features/statements/use-statement-file-url";
 import { formatFinancialAmount } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -52,7 +53,7 @@ export function StatementCompareDrawer() {
     statement?.contentType?.startsWith("image/") ||
     /\.(png|jpg|jpeg|webp|bmp)$/i.test(statement?.fileName || "");
 
-  const filteredItems = items.filter((item) => {
+  const filteredItems = sortStatementItems(items).filter((item) => {
     if (activeTab !== "ALL" && item.statementType !== activeTab) {
       return false;
     }

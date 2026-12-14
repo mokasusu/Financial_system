@@ -182,14 +182,24 @@ def _standard_code(std: AccountingStandard) -> str:
     }.get(std, "UNKNOWN")
 
 
+_CODE_PARTS_RE = re.compile(r"^\s*0*(\d+)([a-zA-Z]*)\s*$")
+
+
+def _item_code_sort_key(item: LineItem) -> Tuple[int, str, str, str]:
+    """Khóa sắp xếp tự nhiên theo mã chỉ tiêu VAS (01, 02, 10, ..., 100, 110, 111, ..., 411, 411a, 411b, ..., 440)."""
+    code = (item.item_code or "").strip()
+    m = _CODE_PARTS_RE.match(code)
+    if m:
+        return (int(m.group(1)), m.group(2).lower(), code.lower(), item.canonical_key or "")
+    return (10**6, "", code.lower(), item.canonical_key or "")
+
+
 def _statement_block(stmt: Any, stype: str, columns: Tuple[str, str], pages: List[int],
                      images: List[Any], page_urls: Dict[int, str]) -> Optional[Dict[str, Any]]:
     if stmt is None:
         return None
-    ordered = sorted(
-        stmt.items.values(),
-        key=lambda i: (int(i.item_code) if i.item_code and i.item_code.isdigit() else 10**6, i.canonical_key or ""),
-    )
+    ordered = sorted(stmt.items.values(), key=_item_code_sort_key)
+    ordered_unmapped = sorted(stmt.unmapped_items, key=_item_code_sort_key)
     return {
         "statement_type": stype,
         "name": stmt.statement_name,
@@ -199,7 +209,7 @@ def _statement_block(stmt: Any, stype: str, columns: Tuple[str, str], pages: Lis
             {"page": i.page, "url": i.url, "expires_at": i.expires_at} for i in images if i.statement == stype.lower()
         ],
         "items": [_item_to_dict(i, page_urls) for i in ordered],
-        "unmapped_items": [_item_to_dict(i, page_urls) for i in stmt.unmapped_items],
+        "unmapped_items": [_item_to_dict(i, page_urls) for i in ordered_unmapped],
     }
 
 

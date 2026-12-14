@@ -7,6 +7,7 @@ import com.financial.modules.financialstatement.entity.FinancialStatementItem;
 import com.financial.modules.financialstatement.entity.FinancialStatementItemDraft;
 import com.financial.modules.financialstatement.enums.FinancialStatementType;
 import com.financial.modules.financialstatement.enums.MappingStatus;
+import com.financial.modules.financialstatement.mapper.FinancialStatementMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -157,6 +158,9 @@ public class FinancialIndicatorMappingService {
             processStatementNode(statement, statementsNode, new String[]{"balance_sheet", "balanceSheet"}, FinancialStatementType.BALANCE_SHEET, accountingStandard, resultItems);
             processStatementNode(statement, statementsNode, new String[]{"income_statement", "incomeStatement"}, FinancialStatementType.INCOME_STATEMENT, accountingStandard, resultItems);
             processStatementNode(statement, statementsNode, new String[]{"cash_flow_statement", "cash_flow", "cashFlowStatement", "cashFlow"}, FinancialStatementType.CASH_FLOW, accountingStandard, resultItems);
+
+            // Sắp xếp toàn bộ chỉ tiêu (cả mapped lẫn unmapped) liên tiếp nhau theo từng bảng và mã số tăng dần
+            resultItems.sort(FinancialStatementMapper.ITEM_DISPLAY_COMPARATOR);
 
         } catch (Exception e) {
             log.error("Failed to parse and map OCR response for statement ID {}: {}", statement.getId(), e.getMessage(), e);

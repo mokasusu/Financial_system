@@ -12,6 +12,7 @@ import re
 from typing import List, Optional, Tuple
 
 from src.domain.accounting.normalizer import AccountingNumberNormalizer
+from src.domain.accounting.vietnamese_ocr_dict import VietnameseOCRDictionary
 
 
 @dataclass
@@ -105,7 +106,8 @@ class StatementMetadataExtractor:
         lines = [l.strip() for l in text.splitlines() if l.strip()]
         header_lines = lines[:20]
         header_text = "\n".join(header_lines)
-        header_unaccented = AccountingNumberNormalizer.strip_accents(header_text).upper()
+        restored_header = VietnameseOCRDictionary.restore(header_text)
+        header_unaccented = AccountingNumberNormalizer.strip_accents(restored_header).upper()
 
         # Loại trừ trang mục lục tài liệu
         if "MUC LUC" in header_unaccented or "TABLE OF CONTENTS" in header_unaccented:
@@ -122,10 +124,35 @@ class StatementMetadataExtractor:
             if not any(k in l for k in ["DINH KEM", "HOP THANH", "BO PHAN"])
         ])
 
-        # Bảng Cân Đối Kế Toán (Mẫu B 01 - DN)
+        # Ưu tiên 1: Mã hiệu mẫu số chính thức (B 01 / B 02 / B 03 / B 09) với chữ 'B' IN HOA
+        # và chỉ dùng khoảng trắng ngang (không khớp chữ thường 'phân b\t02' trên trang B03!)
+        if re.search(r"\bB[ ]*01[a-z]?\b", header_text):
+            return "balance_sheet"
+        if re.search(r"\bB[ ]*02[a-z]?\b", header_text):
+            return "income_statement"
+        if re.search(r"\bB[ ]*03[a-z]?\b", header_text):
+            return "cash_flow"
+        if re.search(r"\bB[ ]*09[a-z]?\b", header_text):
+            return "notes"
+
+        # Ưu tiên 2: Tên tiêu đề báo cáo (kiểm tra Lưu chuyển tiền tệ TRƯỚC Kết quả kinh doanh
+        # vì đầu B03 luôn có tiêu đề phần "LƯU CHUYỂN TIỀN TỪ HOẠT ĐỘNG KINH DOANH")
+        # Báo Cáo Lưu Chuyển Tiền Tệ (Mẫu B 03 - DN)
         if (
-            re.search(r"\bB\s*01[a-z]?\b", header_text, re.I)
-            or "CAN DOI KE TOAN" in filtered_unaccented
+            "LUU CHUYEN TIEN TE" in filtered_unaccented
+            or "LUU CHUYN TIN T" in filtered_unaccented
+            or "LUU CHUYEN TIEN" in filtered_unaccented
+            or ("CHUYN TIN T" in filtered_unaccented and "BAO CAO" in filtered_unaccented)
+            or "PHUONG PHAP GIAN TIEP" in filtered_unaccented
+            or "PHUONG PHAP GIAN TIP" in filtered_unaccented
+            or "PHUONG PHAP TRUC TIEP" in filtered_unaccented
+            or "PHUONG PHAP TRUC TIP" in filtered_unaccented
+        ):
+            return "cash_flow"
+
+        # Bảng Cân Đối Kế Toán / Báo Cáo Tình Hình Tài Chính (Mẫu B 01 - DN)
+        if (
+            "CAN DOI KE TOAN" in filtered_unaccented
             or "BAO CAO TINH HINH TAI CHINH" in filtered_unaccented
             or ("TINH HINH TAI CHINH" in filtered_unaccented and ("TAI NGAY" in filtered_unaccented or "MA SO" in filtered_unaccented))
         ):
@@ -133,27 +160,21 @@ class StatementMetadataExtractor:
 
         # Báo Cáo Kết Quả Hoạt Động Kinh Doanh (Mẫu B 02 - DN)
         if (
-            re.search(r"\bB\s*02[a-z]?\b", header_text, re.I)
-            or "KET QUA HOAT DONG KINH DOANH" in filtered_unaccented
+            "KET QUA HOAT DONG KINH DOANH" in filtered_unaccented
             or "KET QUA KINH DOANH" in filtered_unaccented
             or ("KT QU" in filtered_unaccented and "KINH DOANH" in filtered_unaccented)
-            or ("HOT DNG KINH DOANH" in filtered_unaccented and "BAO CAO" in filtered_unaccented)
+            or (
+                "HOT DNG KINH DOANH" in filtered_unaccented
+                and "BAO CAO" in filtered_unaccented
+                and "LUU CHUY" not in filtered_unaccented
+                and "CHUYN TIN" not in filtered_unaccented
+            )
         ):
             return "income_statement"
 
-        # Báo Cáo Lưu Chuyển Tiền Tệ (Mẫu B 03 - DN)
-        if (
-            re.search(r"\bB\s*03[a-z]?\b", header_text, re.I)
-            or "LUU CHUYEN TIEN TE" in filtered_unaccented
-            or "LUU CHUYN TIN T" in filtered_unaccented
-            or "LUU CHUYEN TIEN" in filtered_unaccented
-        ):
-            return "cash_flow"
-
         # Bản Thuyết Minh Báo Cáo Tài Chính (Mẫu B 09 - DN)
         if (
-            re.search(r"\bB\s*09[a-z]?\b", header_text, re.I)
-            or "BAN THUYET MINH" in filtered_unaccented
+            "BAN THUYET MINH" in filtered_unaccented
             or "THUYET MINH BAO CAO TAI CHINH" in filtered_unaccented
             or StatementMetadataExtractor.detect_implicit_notes_page(text)
         ):
@@ -197,24 +218,33 @@ class StatementMetadataExtractor:
         """Nhận diện dòng bắt đầu khối chữ ký / kết thúc bảng BCTC để ngừng bóc tách phần chân trang."""
         if not line or not line.strip():
             return False
-        u_line = AccountingNumberNormalizer.strip_accents(line).lower()
+        restored_line = VietnameseOCRDictionary.restore(line)
+        u_line = AccountingNumberNormalizer.strip_accents(restored_line).lower()
         # Không chặn nếu dòng vẫn chứa số tiền lớn có phân cách nghìn
         if re.search(r"\d{1,3}(?:[.,]\d{3}){2,}", line):
             return False
         footer_markers = (
             "nguoi lap bieu",
             "nguoi lap bao cao",
+            "nguoi lap:",
+            "ngui lp:",
+            "nguoi soat xet",
+            "ngui soat xet",
             "ke toan truong",
+            "k ton trưng",
             "tong giam doc",
+            "tng giam đc",
             "chu tich hoi dong quan tri",
+            "cac thuyet minh dinh kem",
+            "cac thuyt minh dinh kem",
             "prepared by",
             "chief accountant",
             "general director",
         )
         # Chỉ kích hoạt khi dòng ngắn (không phải mô tả dài) và chứa rõ dấu hiệu chữ ký
-        if len(u_line) <= 120 and any(m in u_line for m in footer_markers):
+        if len(u_line) <= 140 and any(m in u_line for m in footer_markers):
             return True
-        if re.match(r"^(?:lap,?\s*)?ngay\s+\d{1,2}\s+thang\s+\d{1,2}\s+nam\s+(?:19|20)\d{2}\s*$", u_line):
+        if len(u_line) <= 80 and re.search(r"(?:^|\b)(?:lap,?\s*)?ngay\s+\d{1,2}\s+thang\s+\d{1,2}\s+nam\s+(?:19|20)\d{2}\b", u_line):
             return True
         return False
 
@@ -255,7 +285,7 @@ class StatementMetadataExtractor:
         Returns:
             Tuple[Optional[str], Optional[int]]: (Chuỗi ngày 'DD/MM/YYYY', Năm tài chính nguyên).
         """
-        text_clean = text.replace("\r", " ").replace("\n", " ")
+        text_clean = VietnameseOCRDictionary.restore(text.replace("\r", " ").replace("\n", " "))
 
         # 1. Mẫu: 'tại ngày DD tháng MM năm YYYY' (ưu tiên cụm tường minh 'tại ngày' trước 'ngày' chung)
         m = re.search(r"tại\s+ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+((?:19|20)\d{2})", text_clean, re.I)
@@ -339,7 +369,7 @@ class StatementMetadataExtractor:
         Returns:
             Tuple[Optional[str], Optional[int]]: (Nhãn kỳ báo cáo, Năm tài chính).
         """
-        text_clean = text.replace("\r", " ").replace("\n", " ")
+        text_clean = VietnameseOCRDictionary.restore(text.replace("\r", " ").replace("\n", " "))
 
         # Báo cáo giai đoạn 3/6/9 tháng: 'giai đoạn ba tháng kết thúc ngày 31 tháng 3 năm 2026' -> Quý 1/2026
         text_u = AccountingNumberNormalizer.strip_accents(text_clean).lower()
@@ -416,7 +446,10 @@ class StatementMetadataExtractor:
         if not row_cells:
             return None
 
-        cleaned_cells = [str(c).strip() if c is not None else "" for c in row_cells]
+        cleaned_cells = [
+            VietnameseOCRDictionary.restore(str(c).strip()) if c is not None else ""
+            for c in row_cells
+        ]
         row_text = " ".join(c for c in cleaned_cells if c)
         if not row_text:
             return None
@@ -461,17 +494,17 @@ class StatementMetadataExtractor:
                 structural_hits += 1
                 continue
             if code_col is None and (
-                c_un in {"ma so", "ms", "code", "ma chi tieu", "ma"}
-                or re.search(r"\bma\s*so\b", c_un)
+                c_un in {"ma so", "ma s", "ms", "code", "ma chi tieu", "ma"}
+                or re.search(r"\bma\s*so?\b", c_un)
             ):
                 # Nếu ô bị gộp nhiều tiêu đề (VD: "Mã số Thuyết minh 31/12/2025"), không continue
-                if len(c_un) <= 15:
+                if len(c_un) <= 15 and "minh" not in c_un:
                     code_col = idx
                     structural_hits += 1
                     continue
             if note_col is None and (
-                c_un in {"thuyet minh", "tm", "note", "notes", "ghi chu", "t.minh"}
-                or re.search(r"\bthuyet\s*minh\b", c_un)
+                c_un in {"thuyet minh", "thuyt minh", "tm", "note", "notes", "ghi chu", "t.minh"}
+                or re.search(r"\bthuye?t\s*minh\b", c_un)
             ):
                 if len(c_un) <= 20:
                     note_col = idx
@@ -544,7 +577,10 @@ class StatementMetadataExtractor:
                         )
                 continue
 
-            standalone_year = re.fullmatch(r"((?:19|20)\d{2})", cell)
+            standalone_year = re.fullmatch(
+                r"((?:19|20)\d{2})(?:\s*(?:vnd|usd|eur|dong|trieu|ty|nghin))?",
+                c_un,
+            )
             if standalone_year:
                 y = int(standalone_year.group(1))
                 if 1990 <= y <= 2100 and y != 2014:
@@ -773,8 +809,8 @@ class StatementMetadataExtractor:
         """
         matches = re.findall(r"(?:CÔNG TY|CONG TY)[ \t]+[A-Z0-9À-Ỹ \t\.\-]+(?:\n|$)", text, re.IGNORECASE)
         for m in matches:
-            clean = m.strip()
+            clean = VietnameseOCRDictionary.restore(m.strip())
             # Bỏ qua nếu dòng chứa tên hãng kiểm toán độc lập
             if not any(k in clean.upper() for k in AUDITOR_BLACKLIST):
                 return clean
-        return matches[0].strip() if matches else None
+        return VietnameseOCRDictionary.restore(matches[0].strip()) if matches else None

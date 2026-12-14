@@ -424,7 +424,10 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
     public List<FinancialStatementItemResponse> getFinancialStatementItems(Long userId, Long statementId) {
         FinancialStatement statement = getOwnedStatement(userId, statementId);
         List<FinancialStatementItem> items = itemRepository.findByFinancialStatementId(statement.getId());
-        return items.stream().map(statementMapper::toItemResponse).toList();
+        return items.stream()
+                .sorted(FinancialStatementMapper.ITEM_DISPLAY_COMPARATOR)
+                .map(statementMapper::toItemResponse)
+                .toList();
     }
 
     @Override
@@ -478,6 +481,7 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
         log.info("Updated {} indicator drafts for statement ID {}", draftsToSave.size(), statementId);
 
         return itemRepository.findByFinancialStatementId(statementId).stream()
+                .sorted(FinancialStatementMapper.ITEM_DISPLAY_COMPARATOR)
                 .map(statementMapper::toItemResponse)
                 .toList();
     }
@@ -509,6 +513,7 @@ public class FinancialStatementServiceImpl implements FinancialStatementService 
         log.info("Reset {} indicator drafts back to original OCR values for statement ID {}", draftsToSave.size(), statementId);
 
         return itemRepository.findByFinancialStatementId(statementId).stream()
+                .sorted(FinancialStatementMapper.ITEM_DISPLAY_COMPARATOR)
                 .map(statementMapper::toItemResponse)
                 .toList();
     }

@@ -367,19 +367,23 @@ class PDFExtractor:
         total_img_area = sum(r.width * r.height for r in image_rects)
         img_area_ratio = min(1.0, total_img_area / page_area)
 
-        # Tuyến B (Scanned): Không đủ ký tự văn bản hoặc mã hóa phông chữ bị lỗi mờ
-        if char_count < self.min_native_text_chars or quality_ratio < 0.60:
+        # Tuyến B (Scanned): Không đủ ký tự văn bản hoặc mã hóa phông chữ bị lỗi mờ,
+        # hoặc ảnh scan phủ gần trọn trang (>= 70%) trong khi lớp text ẩn chỉ có vài mẩu rác không chứa số liệu tài chính
+        financial_numbers = FINANCIAL_NUMBER_PATTERN.findall(native_text)
+        num_financial_numbers = len(financial_numbers)
+        if (
+            char_count < self.min_native_text_chars
+            or quality_ratio < 0.60
+            or (img_area_ratio >= 0.70 and char_count < 150 and num_financial_numbers < 2)
+        ):
             reason = (
-                f"Scanned page: native text below threshold ({char_count} < {self.min_native_text_chars}) "
-                f"or low quality ratio ({quality_ratio:.2f}); routed to PaddleOCR."
+                f"Scanned page: native text below threshold ({char_count} chars, {num_financial_numbers} numbers, "
+                f"img_area={img_area_ratio:.1%}) or low quality ratio ({quality_ratio:.2f}); routed to PaddleOCR."
             )
             return "scanned", reason
 
         # Tuyến C (Mixed): Phát hiện nội dung hỗn hợp
         # Ngay cả khi số ký tự vượt ngưỡng, ảnh nhúng có thể là biểu bảng tài chính scan quan trọng
-        financial_numbers = FINANCIAL_NUMBER_PATTERN.findall(native_text)
-        num_financial_numbers = len(financial_numbers)
-
         has_significant_images = (img_area_ratio >= 0.10) or any(
             (r.height >= 70 and r.width >= 120) for r in image_rects
         )

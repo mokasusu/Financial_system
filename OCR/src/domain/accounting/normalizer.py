@@ -402,6 +402,61 @@ class AccountingNumberNormalizer:
         return None, [f"Định dạng số không nhận dạng được: '{text}'"]
 
     @classmethod
+    def split_glued_amounts(cls, token: str) -> List[str]:
+        """Tách an toàn 2 số tiền phân cách hàng nghìn bị OCR gộp dính không có khoảng trắng.
+
+        Xử lý 2 mẫu phổ biến trên ảnh scan BCTC khi 2 cột số lớn đứng sát nhau:
+        1. Dính quanh dấu ngoặc âm: '2.608.662.395.779(1.232.840.887.367)' hoặc '(1.234.567)(2.345.678)'.
+        2. Dính trực tiếp chữ số cuối số 1 vào chữ số đầu số 2:
+           '45.952.496.972.63647.448.528.386.601' -> ['45.952.496.972.636', '47.448.528.386.601'].
+        Chỉ tách khi CẢ hai nửa sau tách đều là số phân cách hàng nghìn hợp lệ.
+        """
+        t = (token or "").strip()
+        if not t or " " in t:
+            return [t] if t else []
+
+        # Mẫu 1: Dính tại biên ngoặc đơn ')(' hoặc ')\d' hoặc '\d('
+        if "(" in t or ")" in t:
+            paren_parts = re.split(r"(?<=\))(?=\(|\d)|(?<=\d)(?=\()", t)
+            if len(paren_parts) == 2 and all(
+                re.fullmatch(r"\(?-?\d{1,3}(?:[.,]\d{3})+\)?", p) for p in paren_parts
+            ):
+                return paren_parts
+
+        # Mẫu 2: Hai số phân cách hàng nghìn dính liền chữ số (nhóm giữa dài 4-6 chữ số = 3 chữ số cuối + 1..3 chữ số đầu)
+        for sep in (".", ","):
+            if sep not in t or (sep == "." and "," in t) or (sep == "," and "." in t):
+                continue
+            lead_open = "(" if t.startswith("(") else ""
+            trail_close = ")" if t.endswith(")") else ""
+            core = t[len(lead_open) : len(t) - len(trail_close) if trail_close else len(t)]
+            groups = core.split(sep)
+            if len(groups) < 4:
+                continue
+            if not all(g.isdigit() for g in groups):
+                continue
+            if not (1 <= len(groups[0]) <= 3) or len(groups[-1]) != 3:
+                continue
+
+            # Tìm đúng 1 nhóm nằm giữa có độ dài 4..6 chữ số; mọi nhóm giữa khác phải đúng 3 chữ số
+            mid_anomalies = [idx for idx in range(1, len(groups) - 1) if len(groups[idx]) != 3]
+            if len(mid_anomalies) == 1:
+                anom_idx = mid_anomalies[0]
+                anom_g = groups[anom_idx]
+                if 4 <= len(anom_g) <= 6:
+                    left_tail = anom_g[:3]
+                    right_head = anom_g[3:]
+                    left_num = lead_open + sep.join(groups[:anom_idx] + [left_tail])
+                    right_num = sep.join([right_head] + groups[anom_idx + 1 :]) + trail_close
+                    if (
+                        re.fullmatch(r"\(?-?\d{1,3}(?:[.,]\d{3})+\)?", left_num)
+                        and re.fullmatch(r"\(?-?\d{1,3}(?:[.,]\d{3})+\)?", right_num)
+                    ):
+                        return [left_num, right_num]
+
+        return [t]
+
+    @classmethod
     def clean_label(cls, raw_label: str) -> str:
         """Làm sạch nhãn tên chỉ tiêu kế toán để chuẩn bị cho việc đối sánh từ điển.
 

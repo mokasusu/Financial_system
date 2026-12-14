@@ -411,7 +411,10 @@ class CellValueClassifier:
         # Gộp tạm cụm 'TM 5' hoặc 'Note 4' trước khi split theo khoảng trắng
         t = re.sub(r"\b(TM|Note|Notes)\s+(\d)", r"\1_\2", t, flags=re.IGNORECASE)
         t = re.sub(r",\s+(?=\d)", ",", t)
-        parts = [p.replace("_", " ").strip() for p in t.split() if p.strip()]
+        raw_parts = [p.replace("_", " ").strip() for p in t.split() if p.strip()]
+        parts: List[str] = []
+        for p in raw_parts:
+            parts.extend(AccountingNumberNormalizer.split_glued_amounts(p))
         return parts
 
     @classmethod
@@ -552,6 +555,7 @@ class CellValueClassifier:
         context: str,
         standard: AccountingStandard,
         decimal_convention: str = "auto",
+        pending_label: str = "",
     ) -> Optional[ResolvedRow]:
         """Phân tích một GridRow (đã giữ nguyên ô trống theo tọa độ X) kết hợp xác thực ngữ nghĩa."""
         cells = cls.unmerge_spanning_cells(
@@ -570,10 +574,13 @@ class CellValueClassifier:
         is_ambiguous = False
         penalty = 0.0
 
-        # 1. Lấy nhãn chỉ tiêu
+        # 1. Lấy nhãn chỉ tiêu (kết hợp pending_label từ dòng trên nếu có để đối chiếu mã chính xác)
         raw_label = ""
         if schema.label_col is not None and schema.label_col < len(texts):
             raw_label = texts[schema.label_col]
+        effective_check_label = f"{pending_label} {raw_label}".strip() if pending_label else raw_label
+        # Loại biểu thức công thức '(100 = 110 + ...)' khỏi nhãn kiểm tra chéo mã
+        effective_check_label_clean = re.sub(r"\{[^{}]*\}|\([^()]*\)", "", effective_check_label).strip() or effective_check_label
 
         # 2. Lấy và xác thực Mã số chỉ tiêu (Code)
         item_code: Optional[str] = None
@@ -601,9 +608,11 @@ class CellValueClassifier:
                         warnings.append(
                             f"Giá trị '{cand_code}' tại cột Mã số không thuộc tập mã hợp lệ ({context}); xử lý như thuyết minh"
                         )
-                    elif raw_label and cls.code_conflicts_with_label(cand_code, raw_label, context, standard):
+                    elif effective_check_label_clean and cls.code_conflicts_with_label(
+                        cand_code, effective_check_label_clean, context, standard
+                    ):
                         warnings.append(
-                            f"Mã số '{cand_code}' tại cột Mã số mâu thuẫn ngữ nghĩa với chỉ tiêu '{raw_label}'; cần kiểm tra lại"
+                            f"Mã số '{cand_code}' tại cột Mã số mâu thuẫn ngữ nghĩa với chỉ tiêu '{effective_check_label}'; cần kiểm tra lại"
                         )
                         is_ambiguous = True
                         penalty = max(penalty, 0.25)
@@ -614,6 +623,38 @@ class CellValueClassifier:
         # 3. Lấy và xác thực Giá trị kỳ hiện tại / kỳ trước (bảo toàn ô trống!)
         cur_val: Optional[Decimal] = None
         prev_val: Optional[Decimal] = None
+
+        # Xử lý trường hợp 2 số tiền lớn bị gộp (dính liền hoặc cách khoảng trắng) trong 1 cột kỳ
+        # trong khi cột kỳ kia trống hoặc chỉ chứa nhiễu dấu/ký tự lề ngắn
+        if (
+            schema.current_col is not None
+            and schema.previous_col is not None
+            and schema.current_col < len(texts)
+            and schema.previous_col < len(texts)
+        ):
+            c_txt = texts[schema.current_col]
+            p_txt = texts[schema.previous_col]
+            c_parts = cls._split_atomic_parts(c_txt) if c_txt else []
+            p_parts = cls._split_atomic_parts(p_txt) if p_txt else []
+            c_is_dual_fmt = len(c_parts) == 2 and all(_THOUSANDS_SEP_AMOUNT_RE.fullmatch(sp) for sp in c_parts)
+            p_is_dual_fmt = len(p_parts) == 2 and all(_THOUSANDS_SEP_AMOUNT_RE.fullmatch(sp) for sp in p_parts)
+
+            if c_is_dual_fmt and (
+                not p_txt
+                or (profile.amounts_are_large_integers and not _THOUSANDS_SEP_AMOUNT_RE.search(p_txt) and len(p_txt) <= 5)
+            ):
+                if schema.current_col < schema.previous_col:
+                    texts[schema.current_col], texts[schema.previous_col] = c_parts[0], c_parts[1]
+                else:
+                    texts[schema.previous_col], texts[schema.current_col] = c_parts[0], c_parts[1]
+            elif p_is_dual_fmt and (
+                not c_txt
+                or (profile.amounts_are_large_integers and not _THOUSANDS_SEP_AMOUNT_RE.search(c_txt) and len(c_txt) <= 5)
+            ):
+                if schema.current_col < schema.previous_col:
+                    texts[schema.current_col], texts[schema.previous_col] = p_parts[0], p_parts[1]
+                else:
+                    texts[schema.previous_col], texts[schema.current_col] = p_parts[0], p_parts[1]
 
         if schema.current_col is not None and schema.current_col < len(texts):
             cur_val, cur_warn, cur_amb = cls._parse_amount_cell(
@@ -698,6 +739,21 @@ class CellValueClassifier:
             if repaired_warns:
                 return res.value, repaired_warns, True
             return res.value, [], False
+
+        # Dự phòng: ô chứa đúng 1 số phân cách hàng nghìn hợp lệ kèm 1 mảnh ký tự nhiễu lề/gạch chân ở cuối
+        m_trailing_noise = re.fullmatch(
+            r"(\(?-?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?\)?)(?:[_|]+|\s+[^\d\s.,()\-]{1,6})",
+            t,
+        )
+        if m_trailing_noise:
+            cleaned_res = AccountingNumberNormalizer.parse(
+                m_trailing_noise.group(1),
+                decimal_convention=decimal_convention,
+                unit=profile.unit,
+                strict_amount_context=True,
+            )
+            if cleaned_res.is_valid and cleaned_res.value is not None:
+                return cleaned_res.value, [], False
         return None, [], False
 
     @staticmethod

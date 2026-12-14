@@ -20,6 +20,7 @@ from src.domain.accounting.indicators import (
     extract_standard_indicators,
 )
 from src.domain.accounting.lexicon import FinancialLexiconCorrector
+from src.domain.accounting.vietnamese_ocr_dict import VietnameseOCRDictionary
 from src.domain.accounting.metadata_extractor import (
     AUDITOR_BLACKLIST,
     StatementMetadataExtractor,
@@ -46,6 +47,7 @@ __all__ = [
     "INCOME_STATEMENT_CANONICAL",
     "GENERIC_FINANCIAL_WORDS",
     "FinancialLexiconCorrector",
+    "VietnameseOCRDictionary",
     "AUDITOR_BLACKLIST",
     "StatementMetadataExtractor",
     "AccountingNumberNormalizer",
