@@ -9,6 +9,7 @@ import {
   IndustryThresholdTable,
   validateThresholdConfigs,
 } from "@/features/industry/components/industry-threshold-table";
+import { useIsAdmin } from "@/features/auth/roles";
 import { Button } from "@/components/ui/button";
 import {
   X,
@@ -30,6 +31,7 @@ export function QuickEditThresholdsModal({
   isOpen,
   onClose,
 }: QuickEditThresholdsModalProps) {
+  const isAdmin = useIsAdmin();
   const { thresholds, industryGroupName, updateAllThresholds, resetToDefault } =
     useRatioThresholds();
   const [localConfigs, setLocalConfigs] = useState<RatioThresholdConfig[]>(thresholds);
@@ -45,7 +47,7 @@ export function QuickEditThresholdsModal({
     }
   }, [isOpen, thresholds]);
 
-  if (!isOpen) return null;
+  if (!isOpen || !isAdmin) return null;
 
   const handleValueChange = (
     code: string,

@@ -3,6 +3,7 @@ package com.financial.modules.auth.security;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
@@ -116,6 +117,10 @@ public class SecurityConfig {
                                 "/api/payment/vnpay/ipn"
                         ).permitAll()
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/industry-groups/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/industry-groups/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PATCH, "/api/industry-groups/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/industry-groups/**").hasRole("ADMIN")
                         .anyRequest().authenticated()
                 )
                 .oauth2Login(oauth2 -> oauth2

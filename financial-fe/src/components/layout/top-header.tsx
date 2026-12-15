@@ -7,6 +7,7 @@ import { useLoanApplicationStore } from "@/stores/loan-application-store";
 import { useStatementStore } from "@/stores/statement-store";
 import { loanApplicationService } from "@/features/loan-applications/services";
 import { statementService } from "@/features/statements/services";
+import { useIsAdmin } from "@/features/auth/roles";
 import {
   Building2,
   FileSpreadsheet,
@@ -14,7 +15,7 @@ import {
   FileText,
 } from "lucide-react";
 
-function resolvePageHeaderMeta(pathname: string) {
+function resolvePageHeaderMeta(pathname: string, isAdmin: boolean) {
   if (pathname.startsWith("/loan-applications")) {
     return {
       title: "Hồ sơ Yêu cầu Vay vốn",
@@ -39,7 +40,9 @@ function resolvePageHeaderMeta(pathname: string) {
   if (pathname.startsWith("/settings")) {
     return {
       title: "Ngưỡng chỉ số ngành",
-      subtitle: "Thiết lập mốc đánh giá 14 chỉ số tài chính theo nhóm ngành kinh doanh",
+      subtitle: isAdmin
+        ? "Thiết lập mốc đánh giá 14 chỉ số tài chính theo nhóm ngành kinh doanh"
+        : "Tra cứu mốc đánh giá 14 chỉ số tài chính theo nhóm ngành kinh doanh",
       icon: SlidersHorizontal,
     };
   }
@@ -73,6 +76,7 @@ function resolvePageHeaderMeta(pathname: string) {
 
 export function TopHeader() {
   const pathname = usePathname();
+  const isAdmin = useIsAdmin();
   const isDashboard = pathname === "/dashboard";
 
   const loanApplications = useLoanApplicationStore((state) => state.loanApplications);
@@ -177,7 +181,7 @@ export function TopHeader() {
   }
 
   // Chế độ 2: Tại các trang khác — Hiển thị Tiêu đề & Mô tả ngắn của trang đó (không button)
-  const meta = resolvePageHeaderMeta(pathname);
+  const meta = resolvePageHeaderMeta(pathname, isAdmin);
   const PageIcon = meta.icon;
 
   return (

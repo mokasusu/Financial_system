@@ -15,6 +15,7 @@ import type { DashboardVisualAnalytics } from "../types";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { useRatioThresholds } from "../threshold-store";
 import { QuickEditThresholdsModal } from "./quick-edit-thresholds-modal";
+import { useIsAdmin } from "@/features/auth/roles";
 import { SlidersHorizontal } from "lucide-react";
 
 interface VisualAnalyticsProps {
@@ -26,6 +27,7 @@ export function VisualAnalytics({
   data,
   companyShortName = "Doanh nghiệp",
 }: VisualAnalyticsProps) {
+  const isAdmin = useIsAdmin();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const { thresholds } = useRatioThresholds();
 
@@ -86,13 +88,15 @@ export function VisualAnalytics({
               Đồng nhất thang đo: các chỉ số (%) được quy đổi sang hệ số lần (x) trên biểu đồ
             </p>
           </div>
-          <button
-            onClick={() => setIsModalOpen(true)}
-            className="text-[11px] font-semibold text-[#006c49] hover:text-[#005237] hover:underline flex items-center gap-1 cursor-pointer transition-colors shrink-0"
-          >
-            <SlidersHorizontal className="h-3 w-3" />
-            <span>Tùy chỉnh ngưỡng</span>
-          </button>
+          {isAdmin && (
+            <button
+              onClick={() => setIsModalOpen(true)}
+              className="text-[11px] font-semibold text-[#006c49] hover:text-[#005237] hover:underline flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+            >
+              <SlidersHorizontal className="h-3 w-3" />
+              <span>Tùy chỉnh ngưỡng</span>
+            </button>
+          )}
         </CardHeader>
         <CardContent className="h-72 pt-2 flex items-center justify-center">
           {chartData.length > 0 ? (
@@ -161,11 +165,13 @@ export function VisualAnalytics({
         </CardContent>
       </Card>
 
-      <QuickEditThresholdsModal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        initialTab="key8"
-      />
+      {isAdmin && (
+        <QuickEditThresholdsModal
+          isOpen={isModalOpen}
+          onClose={() => setIsModalOpen(false)}
+          initialTab="key8"
+        />
+      )}
     </div>
   );
 }

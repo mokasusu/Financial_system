@@ -581,7 +581,7 @@ function LoanApplicationsContent() {
                           }}
                           className="text-[#006c49] font-bold underline"
                         >
-                          Tải BCTC lên Supabase
+                          Tải lên BCTC
                         </button>{" "}
                         để bắt đầu bóc tách OCR.
                       </div>

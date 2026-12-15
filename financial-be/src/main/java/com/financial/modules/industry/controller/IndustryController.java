@@ -12,6 +12,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -50,6 +51,7 @@ public class IndustryController {
     }
 
     @PostMapping
+    @PreAuthorize("hasRole('ADMIN')")
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(
             summary = "Tạo mới nhóm ngành kinh doanh",
@@ -64,6 +66,7 @@ public class IndustryController {
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     @Operation(summary = "Cập nhật thông tin nhóm ngành kinh doanh")
     public ResponseEntity<ApiResponse<IndustryGroupResponse>> updateGroup(
             @PathVariable Long id,
@@ -90,6 +93,7 @@ public class IndustryController {
     }
 
     @PutMapping("/{id}/thresholds")
+    @PreAuthorize("hasRole('ADMIN')")
     @Operation(
             summary = "Cập nhật hàng loạt ngưỡng chỉ số của nhóm ngành",
             description = "Cho phép điều chỉnh các mốc Xanh, Vàng, Trung bình ngành và cờ hiển thị 8 tỷ số trọng yếu của nhóm ngành."
@@ -105,6 +109,7 @@ public class IndustryController {
     }
 
     @PostMapping("/{id}/thresholds/reset")
+    @PreAuthorize("hasRole('ADMIN')")
     @Operation(
             summary = "Khôi phục bộ ngưỡng mặc định chuẩn của nhóm ngành",
             description = "Đặt lại toàn bộ 14 chỉ số của nhóm ngành về thông số chuẩn ban đầu của hệ thống."

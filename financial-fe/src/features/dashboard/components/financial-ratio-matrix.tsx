@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { DashboardCategory } from "../types";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { SlidersHorizontal } from "lucide-react";
+import { useIsAdmin } from "@/features/auth/roles";
 import {
   evaluateRatioHealth,
   useRatioThresholds,
@@ -47,6 +48,7 @@ const STATUS_STYLES: Record<
 export function FinancialRatioMatrix({
   financialRatios,
 }: FinancialRatioMatrixProps) {
+  const isAdmin = useIsAdmin();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const { thresholds } = useRatioThresholds();
 
@@ -107,14 +109,16 @@ export function FinancialRatioMatrix({
               Theo dõi các tỷ số theo bốn nhóm tài chính.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setIsModalOpen(true)}
-            className="flex shrink-0 items-center gap-1 text-[11px] font-semibold text-[#006c49] transition-colors hover:text-[#005237] hover:underline"
-          >
-            <SlidersHorizontal className="h-3 w-3" />
-            <span>Tùy chỉnh ngưỡng</span>
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(true)}
+              className="flex shrink-0 items-center gap-1 text-[11px] font-semibold text-[#006c49] transition-colors hover:text-[#005237] hover:underline"
+            >
+              <SlidersHorizontal className="h-3 w-3" />
+              <span>Tùy chỉnh ngưỡng</span>
+            </button>
+          )}
         </CardHeader>
 
         <CardContent className="p-4">
@@ -192,11 +196,13 @@ export function FinancialRatioMatrix({
         </CardContent>
       </Card>
 
-      <QuickEditThresholdsModal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        initialTab="matrix14"
-      />
+      {isAdmin && (
+        <QuickEditThresholdsModal
+          isOpen={isModalOpen}
+          onClose={() => setIsModalOpen(false)}
+          initialTab="matrix14"
+        />
+      )}
     </>
   );
 }

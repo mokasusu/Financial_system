@@ -28,13 +28,14 @@ export function validateThresholdConfigs(
 
 interface IndustryThresholdTableProps {
   configs: RatioThresholdConfig[];
-  onValueChange: (
+  onValueChange?: (
     code: string,
     field: "safeThreshold" | "warningThreshold" | "industryBenchmark",
     value: number
   ) => void;
-  onToggleKeyRatio: (code: string) => void;
+  onToggleKeyRatio?: (code: string) => void;
   compact?: boolean;
+  readOnly?: boolean;
 }
 
 export function IndustryThresholdTable({
@@ -42,6 +43,7 @@ export function IndustryThresholdTable({
   onValueChange,
   onToggleKeyRatio,
   compact = false,
+  readOnly = false,
 }: IndustryThresholdTableProps) {
   const selectedKeyCount = configs.filter((c) => c.isKeyRatio).length;
   const rowPadding = compact ? "py-2 px-3" : "py-2.5 px-4";
@@ -121,90 +123,140 @@ export function IndustryThresholdTable({
 
                         {/* Cột 2: An toàn (Xanh) */}
                         <td className={rowPadding}>
-                          <div className="relative">
-                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-emerald-700/80 pointer-events-none">
-                              {operatorPrefix}
-                            </span>
-                            <Input
-                              type="number"
-                              step="0.01"
-                              value={item.safeThreshold}
-                              onChange={(e) =>
-                                onValueChange(
-                                  item.code,
-                                  "safeThreshold",
-                                  parseFloat(e.target.value) || 0
-                                )
-                              }
-                              className={`${inputHeight} pl-6 pr-8 text-xs font-mono font-semibold bg-emerald-50/30 border-emerald-200 focus-visible:ring-emerald-500`}
-                            />
-                            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400 font-medium pointer-events-none">
-                              {unitSuffix}
-                            </span>
-                          </div>
+                          {readOnly ? (
+                            <div className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50/40 px-2.5 py-1.5 font-mono text-xs font-semibold text-emerald-900">
+                              <span className="text-[11px] text-emerald-700/80">
+                                {operatorPrefix}
+                              </span>
+                              <span>{item.safeThreshold}</span>
+                              <span className="text-[11px] font-normal text-slate-500">
+                                {unitSuffix}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="relative">
+                              <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-emerald-700/80 pointer-events-none">
+                                {operatorPrefix}
+                              </span>
+                              <Input
+                                type="number"
+                                step="0.01"
+                                value={item.safeThreshold}
+                                onChange={(e) =>
+                                  onValueChange?.(
+                                    item.code,
+                                    "safeThreshold",
+                                    parseFloat(e.target.value) || 0
+                                  )
+                                }
+                                className={`${inputHeight} pl-6 pr-8 text-xs font-mono font-semibold bg-emerald-50/30 border-emerald-200 focus-visible:ring-emerald-500`}
+                              />
+                              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400 font-medium pointer-events-none">
+                                {unitSuffix}
+                              </span>
+                            </div>
+                          )}
                         </td>
 
                         {/* Cột 3: Lưu ý (Vàng) */}
                         <td className={rowPadding}>
-                          <div className="relative">
-                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-amber-700/80 pointer-events-none">
-                              {operatorPrefix}
-                            </span>
-                            <Input
-                              type="number"
-                              step="0.01"
-                              value={item.warningThreshold}
-                              onChange={(e) =>
-                                onValueChange(
-                                  item.code,
-                                  "warningThreshold",
-                                  parseFloat(e.target.value) || 0
-                                )
-                              }
-                              className={`${inputHeight} pl-6 pr-8 text-xs font-mono font-semibold bg-amber-50/30 border-amber-200 focus-visible:ring-amber-500`}
-                            />
-                            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400 font-medium pointer-events-none">
-                              {unitSuffix}
-                            </span>
-                          </div>
+                          {readOnly ? (
+                            <div className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50/40 px-2.5 py-1.5 font-mono text-xs font-semibold text-amber-900">
+                              <span className="text-[11px] text-amber-700/80">
+                                {operatorPrefix}
+                              </span>
+                              <span>{item.warningThreshold}</span>
+                              <span className="text-[11px] font-normal text-slate-500">
+                                {unitSuffix}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="relative">
+                              <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-amber-700/80 pointer-events-none">
+                                {operatorPrefix}
+                              </span>
+                              <Input
+                                type="number"
+                                step="0.01"
+                                value={item.warningThreshold}
+                                onChange={(e) =>
+                                  onValueChange?.(
+                                    item.code,
+                                    "warningThreshold",
+                                    parseFloat(e.target.value) || 0
+                                  )
+                                }
+                                className={`${inputHeight} pl-6 pr-8 text-xs font-mono font-semibold bg-amber-50/30 border-amber-200 focus-visible:ring-amber-500`}
+                              />
+                              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400 font-medium pointer-events-none">
+                                {unitSuffix}
+                              </span>
+                            </div>
+                          )}
                         </td>
 
                         {/* Cột 4: Chuẩn ngành */}
                         <td className={rowPadding}>
-                          <div className="relative">
-                            <Input
-                              type="number"
-                              step="0.01"
-                              value={item.industryBenchmark}
-                              onChange={(e) =>
-                                onValueChange(
-                                  item.code,
-                                  "industryBenchmark",
-                                  parseFloat(e.target.value) || 0
-                                )
-                              }
-                              className={`${inputHeight} pr-8 text-xs font-mono font-semibold bg-white border-slate-200`}
-                            />
-                            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400 font-medium pointer-events-none">
-                              {unitSuffix}
-                            </span>
-                          </div>
+                          {readOnly ? (
+                            <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-800">
+                              <span>{item.industryBenchmark}</span>
+                              <span className="text-[11px] font-normal text-slate-500">
+                                {unitSuffix}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="relative">
+                              <Input
+                                type="number"
+                                step="0.01"
+                                value={item.industryBenchmark}
+                                onChange={(e) =>
+                                  onValueChange?.(
+                                    item.code,
+                                    "industryBenchmark",
+                                    parseFloat(e.target.value) || 0
+                                  )
+                                }
+                                className={`${inputHeight} pr-8 text-xs font-mono font-semibold bg-white border-slate-200`}
+                              />
+                              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400 font-medium pointer-events-none">
+                                {unitSuffix}
+                              </span>
+                            </div>
+                          )}
                         </td>
 
                         {/* Cột 5: Hiện biểu đồ */}
                         <td className={`${rowPadding} text-center`}>
-                          <button
-                            type="button"
-                            onClick={() => onToggleKeyRatio(item.code)}
-                            className="inline-flex items-center justify-center p-1 rounded hover:bg-slate-100 transition-colors"
-                            title="Hiển thị chỉ số này trên biểu đồ so sánh với chuẩn ngành"
-                          >
-                            {item.isKeyRatio ? (
-                              <CheckSquare className="h-4 w-4 text-[#006c49]" />
-                            ) : (
-                              <Square className="h-4 w-4 text-slate-300 hover:text-slate-400" />
-                            )}
-                          </button>
+                          {readOnly ? (
+                            <span
+                              className="inline-flex items-center justify-center p-1"
+                              title={
+                                item.isKeyRatio
+                                  ? "Đang hiển thị trên biểu đồ so sánh với chuẩn ngành"
+                                  : "Không hiển thị trên biểu đồ so sánh"
+                              }
+                            >
+                              {item.isKeyRatio ? (
+                                <CheckSquare className="h-4 w-4 text-[#006c49]" />
+                              ) : (
+                                <Square className="h-4 w-4 text-slate-300" />
+                              )}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onToggleKeyRatio?.(item.code)}
+                              className="inline-flex items-center justify-center p-1 rounded hover:bg-slate-100 transition-colors"
+                              title="Hiển thị chỉ số này trên biểu đồ so sánh với chuẩn ngành"
+                            >
+                              {item.isKeyRatio ? (
+                                <CheckSquare className="h-4 w-4 text-[#006c49]" />
+                              ) : (
+                                <Square className="h-4 w-4 text-slate-300 hover:text-slate-400" />
+                              )}
+                            </button>
+                          )}
                         </td>
                       </tr>
                     );

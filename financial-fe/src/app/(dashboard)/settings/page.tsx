@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { industryService } from "@/features/industry/services";
+import { useIsAdmin } from "@/features/auth/roles";
 import { useLoanApplicationStore } from "@/stores/loan-application-store";
 import {
   useRatioThresholds,
@@ -23,9 +24,11 @@ import {
   Building2,
   Plus,
   Loader2,
+  Lock,
 } from "lucide-react";
 
 export default function SettingsPage() {
+  const isAdmin = useIsAdmin();
   const queryClient = useQueryClient();
   const activeLoan = useLoanApplicationStore((state) => state.activeLoanApplication);
 
@@ -72,6 +75,7 @@ export default function SettingsPage() {
     field: "safeThreshold" | "warningThreshold" | "industryBenchmark",
     value: number
   ) => {
+    if (!isAdmin) return;
     setLocalConfigs((prev) =>
       prev.map((c) => (c.code === code ? { ...c, [field]: value } : c))
     );
@@ -80,6 +84,7 @@ export default function SettingsPage() {
   };
 
   const handleToggleKeyRatio = (code: string) => {
+    if (!isAdmin) return;
     const currentSelected = localConfigs.filter((c) => c.isKeyRatio);
     const target = localConfigs.find((c) => c.code === code);
     if (!target) return;
@@ -101,7 +106,7 @@ export default function SettingsPage() {
   };
 
   const handleSaveAllThresholds = async () => {
-    if (!selectedGroupId) return;
+    if (!isAdmin || !selectedGroupId) return;
 
     const validationError = validateThresholdConfigs(localConfigs);
     if (validationError) {
@@ -130,7 +135,7 @@ export default function SettingsPage() {
   };
 
   const handleResetToDefault = async () => {
-    if (!selectedGroupId) return;
+    if (!isAdmin || !selectedGroupId) return;
     try {
       setIsSavingThresholds(true);
       await resetToDefault(selectedGroupId);
@@ -153,7 +158,7 @@ export default function SettingsPage() {
 
   const handleCreateIndustryGroup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newGroupForm.groupCode.trim() || !newGroupForm.groupName.trim()) return;
+    if (!isAdmin || !newGroupForm.groupCode.trim() || !newGroupForm.groupName.trim()) return;
     try {
       setIsCreatingGroup(true);
       const created = await industryService.createGroup({
@@ -211,53 +216,62 @@ export default function SettingsPage() {
               ))}
             </select>
 
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setIsNewGroupOpen(!isNewGroupOpen)}
-              className="h-9 text-xs font-semibold border-slate-200 text-[#006c49] hover:bg-emerald-50 gap-1"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Thêm ngành
-            </Button>
+            {isAdmin && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setIsNewGroupOpen(!isNewGroupOpen)}
+                className="h-9 text-xs font-semibold border-slate-200 text-[#006c49] hover:bg-emerald-50 gap-1"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Thêm ngành
+              </Button>
+            )}
           </div>
 
-          <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={isSavingThresholds}
-              onClick={handleResetToDefault}
-              className="text-xs h-9 gap-1.5 text-slate-600 border-slate-200 hover:bg-slate-50"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Mặc định
-            </Button>
+          {isAdmin ? (
+            <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isSavingThresholds}
+                onClick={handleResetToDefault}
+                className="text-xs h-9 gap-1.5 text-slate-600 border-slate-200 hover:bg-slate-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Mặc định
+              </Button>
 
-            <Button
-              type="button"
-              size="sm"
-              disabled={isSavingThresholds}
-              onClick={handleSaveAllThresholds}
-              className={`text-xs h-9 font-bold gap-1.5 px-4 text-white shadow-2xs transition-colors ${isDirty
-                  ? "bg-amber-600 hover:bg-amber-700"
-                  : "bg-[#006c49] hover:bg-[#005237]"
-                }`}
-            >
-              {isSavingThresholds ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Save className="h-3.5 w-3.5" />
-              )}
-              {isDirty ? "Lưu thay đổi *" : "Lưu"}
-            </Button>
-          </div>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isSavingThresholds}
+                onClick={handleSaveAllThresholds}
+                className={`text-xs h-9 font-bold gap-1.5 px-4 text-white shadow-2xs transition-colors ${isDirty
+                    ? "bg-amber-600 hover:bg-amber-700"
+                    : "bg-[#006c49] hover:bg-[#005237]"
+                  }`}
+              >
+                {isSavingThresholds ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                {isDirty ? "Lưu thay đổi *" : "Lưu"}
+              </Button>
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-600 self-end sm:self-center shrink-0">
+              <Lock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              <span>Chế độ chỉ xem · Chỉ quản trị viên được sửa ngưỡng ngành</span>
+            </div>
+          )}
         </div>
 
         {/* Form gọn khi bấm + Thêm ngành */}
-        {isNewGroupOpen && (
+        {isAdmin && isNewGroupOpen && (
           <form
             onSubmit={handleCreateIndustryGroup}
             className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end"
@@ -363,6 +377,7 @@ export default function SettingsPage() {
         configs={localConfigs}
         onValueChange={handleConfigValueChange}
         onToggleKeyRatio={handleToggleKeyRatio}
+        readOnly={!isAdmin}
       />
     </div>
   );
